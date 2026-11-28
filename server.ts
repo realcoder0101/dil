@@ -1071,9 +1071,9 @@ export class ErrorOverlay extends HTMLElement {}
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
-    app.get('/{*splat}', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
+    app.get('*', (_req, res) => {
+  res.sendFile(path.join(distPath, 'index.html'));
+});
   }
 
   app.listen(PORT, '0.0.0.0', () => {
