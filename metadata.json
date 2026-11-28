@@ -1,0 +1,6 @@
+{
+  "name": "Dilçi — Iňlisçe–Türkmençe Öwreniş Studio",
+  "description": "Online we offline işleýän iňlisçe-türkmençe sözlük, interaktiw PDF/tekst okadyjy, oýunlar we statistika platformasy.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
