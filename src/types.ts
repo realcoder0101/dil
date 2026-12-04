@@ -1,3 +1,5 @@
+export type AppLanguage = 'tk' | 'ru' | 'en';
+
 export type WordStatus = 'unknown' | 'known';
 
 export type CEFRLevel = 'A1' | 'A2' | 'B1' | 'B2' | 'C1' | 'C2';
@@ -7,6 +9,7 @@ export const CEFR_LEVELS: CEFRLevel[] = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
 export interface WordExample {
   en: string;
   tk: string;
+  ru?: string;
 }
 
 export interface VocabWord {
@@ -15,6 +18,8 @@ export interface VocabWord {
   partOfSpeech: string;
   level: CEFRLevel;
   turkmenTranslation: string;
+  russianTranslation?: string;
+  englishDefinition?: string;
   otherMeanings: string[];
   transcription: string;
   phoneticGuide: string;
@@ -32,6 +37,7 @@ export interface VocabWord {
 export interface SentencePair {
   en: string;
   tk: string;
+  ru?: string;
 }
 
 export interface WordGlossaryEntry {
@@ -40,6 +46,8 @@ export interface WordGlossaryEntry {
   partOfSpeech: string;
   level?: CEFRLevel;
   tk: string;
+  ru?: string;
+  en?: string;
   transcription: string;
   phoneticGuide: string;
   exampleEn?: string;
@@ -51,6 +59,8 @@ export interface AnalyzedText {
   title: string;
   rawText: string;
   fullTranslation: string;
+  fullTranslationRu?: string;
+  fullTranslationEn?: string;
   sentences: SentencePair[];
   glossary: Record<string, WordGlossaryEntry>;
   createdAt: number;
@@ -61,10 +71,13 @@ export interface GrammarQuestion {
   id: string;
   type: 'translate_tk_to_en' | 'fill_blank';
   promptTk: string;
+  promptRu?: string;
   englishTemplate?: string;
   hint?: string;
   expectedAnswers: string[];
   explanationTk: string;
+  explanationRu?: string;
+  explanationEn?: string;
   topic: string;
   targetWord?: string;
   level?: CEFRLevel;
@@ -179,17 +192,63 @@ export interface GrammarChallengeAttempt {
   timestamp: number;
 }
 
+export interface TopicStatRecord {
+  topicKey: string;
+  topicName: string;
+  category: 'vocab' | 'grammar' | 'dictation';
+  attempts: number;
+  correctCount: number;
+  totalCount: number;
+  lastPct: number;
+  bestPct: number;
+  lastTestedAt: number;
+}
+
+export interface DailyTaskStageProgress {
+  stageId: string;
+  attempts: number;
+  bestPct: number;
+  lastPct: number;
+  passed: boolean;
+  completedAt?: number;
+}
+
+export interface DailyTasksState {
+  dateKey: string;
+  unlockedStageIndex: number;
+  stageProgress: Record<string, DailyTaskStageProgress>;
+  completedDaysCount: number;
+}
+
+export interface SyncPreferences {
+  language?: AppLanguage;
+  enGlossMode?: AppLanguage;
+  enGamePromptLang?: 'tk' | 'ru';
+  theme?: 'dark' | 'light';
+}
+
 export interface DilciSyncBundle {
   dilciSync: number;
-  type: 'word' | 'words' | 'text' | 'grammar' | 'bundle';
+  type: 'word' | 'words' | 'text' | 'texts' | 'grammar' | 'bundle';
   exportedAt: string;
   words?: VocabWord[];
   texts?: AnalyzedText[];
   grammarQuestions?: GrammarQuestion[];
   challengeTests?: GrammarChallengeTest[];
   challengeAttempts?: GrammarChallengeAttempt[];
+  testHistory?: TestResultRecord[];
   studyTime?: StudyTimeData;
   grammarProgress?: GrammarProgressData;
+  topicStats?: Record<string, TopicStatRecord>;
+  dailyTasks?: DailyTasksState;
+  preferences?: SyncPreferences;
 }
 
-export type TabId = 'vocabulary' | 'reader' | 'grammar' | 'games' | 'stats' | 'sync';
+export type TabId =
+  | 'vocabulary'
+  | 'reader'
+  | 'grammar'
+  | 'games'
+  | 'tasks'
+  | 'stats'
+  | 'sync';

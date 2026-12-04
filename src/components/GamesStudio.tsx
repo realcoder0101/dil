@@ -5,19 +5,36 @@ import {
   CheckCircle2,
   HelpCircle,
   Loader2,
+  Pause,
+  Play,
   RotateCcw,
+  SkipBack,
+  SkipForward,
   Sparkles,
   Volume2,
   XCircle,
 } from 'lucide-react';
+import { getWordMeaning } from '../i18n/offlineGlosses';
+import { getT } from '../i18n/translations';
 import {
+  AnalyzedText,
+  AppLanguage,
   CEFR_LEVELS,
   CEFRLevel,
   GrammarQuestion,
   TestResultRecord,
   VocabWord,
 } from '../types';
-import { speakEnglish } from '../utils/speech';
+import {
+  computeDictationDiff,
+  DictationGradeResult,
+  splitIntoDictationChunks,
+} from '../utils/dictationDiff';
+import {
+  speakEnglish,
+  speakSentencesSequentially,
+  stopSpeaking,
+} from '../utils/speech';
 import { normalizeAnswerForOfflineMatch } from '../utils/storage';
 
 type GameKind =
@@ -31,7 +48,11 @@ type GameKind =
 type ScopeKind = 'all' | 'unknown' | 'known';
 
 interface GamesStudioProps {
+  lang: AppLanguage;
+  gamePromptLang?: 'tk' | 'ru';
+  onChangeGamePromptLang?: (lang: 'tk' | 'ru') => void;
   words: VocabWord[];
+  texts: AnalyzedText[];
   grammarQuestions: GrammarQuestion[];
   isOnline: boolean;
   onAddGrammarQuestions: (qs: GrammarQuestion[]) => void;
@@ -39,6 +60,13 @@ interface GamesStudioProps {
     gameLabel: string,
     outcomes: Array<{ wordId?: string; wordText: string; isCorrect: boolean }>
   ) => TestResultRecord;
+  onRecordTopicStat: (
+    topicKey: string,
+    topicName: string,
+    category: 'vocab' | 'grammar' | 'dictation',
+    correct: number,
+    total: number
+  ) => void;
 }
 
 interface QuestionReviewItem {
@@ -51,6 +79,13 @@ interface QuestionReviewItem {
   wordText: string;
 }
 
+interface DictationPassageItem {
+  id: string;
+  title: string;
+  text: string;
+  targetWords: VocabWord[];
+}
+
 function shuffle<T>(arr: T[]): T[] {
   const copy = [...arr];
   for (let i = copy.length - 1; i > 0; i--) {
@@ -60,66 +95,39 @@ function shuffle<T>(arr: T[]): T[] {
   return copy;
 }
 
-const GAME_CARDS: Array<{
-  id: GameKind;
-  title: string;
-  subtitle: string;
-  detail: string;
-}> = [
+const STARTER_PASSAGES: Array<{ id: string; title: string; text: string }> = [
   {
-    id: 'word_builder',
-    title: 'Söz Döretmek',
-    subtitle: 'Harplary düzmek we dogry ýazuw',
-    detail:
-      'Türkmençe manysy boýunça garyşyk harplardan ýa-da klawiaturadan iňlis sözüni dogry dözüň.',
+    id: 'sp-1',
+    title: 'Active Reading Habits',
+    text: 'Active reading helps learners comprehend unfamiliar terms in real context. When you encounter a persistent challenge, consistent practice makes your memory more resilient. Consequently, daily reading is essential to acquire fluent expression.',
   },
   {
-    id: 'sentence_translate',
-    title: 'Sözlem Terjimesi',
-    subtitle: 'Türkmençe → Iňlisçe terjime',
-    detail:
-      'Türkmen dilinde berlen sözlemi iňlisçä terjime ediň we grammatika düşündirişini alyň.',
-  },
-  {
-    id: 'grammar_blank',
-    title: 'Grammatika Boşluk',
-    subtitle: 'Sözlem içinde dogry görnüşi ýazmak',
-    detail:
-      'Sözlemde haýsy wagt ýa-da sözüň ulanylmalydygyny tapyp boşluga ýazyň, netijäni görüň.',
-  },
-  {
-    id: 'multiple_choice',
-    title: 'Tiz Saýlama Testi',
-    subtitle: '4 wariantdan dogry manyny saýlamak',
-    detail:
-      'Tötänleýin çykýan sözleriň takyk türkmençe terjimesini tiz tapyp özüňizi barlaň.',
-  },
-  {
-    id: 'dictation',
-    title: 'Eşit we Ýaz',
-    subtitle: 'Aýdylyşy diňläp ýazmak',
-    detail:
-      'Iňlis sözüniň aýdylyşyny diňläň we harplaryny ýalňyşsyz ýazmagy türgenleşdiriň.',
-  },
-  {
-    id: 'matching_pairs',
-    title: 'Jübüt Tapmak',
-    subtitle: 'Iňlisçe–Türkmençe jübütlemek',
-    detail:
-      'Tötänleýin saýlanan sözleri we terjimeleri çalt jübütläp ýatkeşligiňizi berkidiň.',
+    id: 'sp-2',
+    title: 'University Campus Routine',
+    text: 'Every morning students gather in the main library before their lectures begin. They review essential notes, compare ideas carefully, and prepare questions for discussion. Regular preparation builds quiet confidence during final examinations.',
   },
 ];
 
+const DICTATION_SPEEDS = [0.55, 0.75, 0.95, 1.15];
+
 export const GamesStudio: React.FC<GamesStudioProps> = ({
+  lang,
+  gamePromptLang,
+  onChangeGamePromptLang,
   words,
+  texts,
   grammarQuestions,
   isOnline,
   onAddGrammarQuestions,
   onFinishGame,
+  onRecordTopicStat,
 }) => {
+  const t = getT(lang);
+  const effectivePromptLang: 'tk' | 'ru' = gamePromptLang ?? (lang === 'ru' ? 'ru' : 'tk');
+
   const [scope, setScope] = useState<ScopeKind>('all');
   const [levelFilter, setLevelFilter] = useState<'ALL' | CEFRLevel>('ALL');
-  const [questionLimit, setQuestionLimit] = useState<number>(10); // 0 = Ählisi
+  const [questionLimit, setQuestionLimit] = useState<number>(10);
   const [activeGame, setActiveGame] = useState<GameKind | null>(null);
   const [isGeneratingGrammar, setIsGeneratingGrammar] = useState(false);
   const [genNotice, setGenNotice] = useState<string | null>(null);
@@ -133,12 +141,11 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
 
   // Per-question UI inputs
   const [textInput, setTextInput] = useState('');
-  const [tileSlots, setTileSlots] = useState<Array<{ char: string; idx: number }>>([]);
   const [selectedChoice, setSelectedChoice] = useState<string | null>(null);
-  const [currentFeedback, setCurrentFeedback] = useState<QuestionReviewItem | null>(null);
+  const [currentFeedback, setCurrentFeedback] =
+    useState<QuestionReviewItem | null>(null);
   const [isEvaluating, setIsEvaluating] = useState(false);
 
-  // Input refs for automatic cursor focus on Enter / question change
   const textInputRef = useRef<HTMLInputElement>(null);
   const textAreaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -147,7 +154,83 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
   const [matchRight, setMatchRight] = useState<VocabWord[]>([]);
   const [pickedLeftId, setPickedLeftId] = useState<string | null>(null);
   const [matchedIds, setMatchedIds] = useState<Set<string>>(new Set());
-  const [wrongMatchAttempts, setWrongMatchAttempts] = useState<Set<string>>(new Set());
+  const [wrongMatchAttempts, setWrongMatchAttempts] = useState<Set<string>>(
+    new Set()
+  );
+
+  // Audio Dictation Studio state
+  const [dictMode, setDictMode] = useState<'passages' | 'words'>('passages');
+  const [dictPassages, setDictPassages] = useState<DictationPassageItem[]>([]);
+  const [dictPassageIdx, setDictPassageIdx] = useState(0);
+  const [dictChunks, setDictChunks] = useState<string[]>([]);
+  const [dictTargetWords, setDictTargetWords] = useState<VocabWord[]>([]);
+  const [dictChunkIdx, setDictChunkIdx] = useState(0);
+  const [dictIsPlaying, setDictIsPlaying] = useState(false);
+  const [dictAutoNext, setDictAutoNext] = useState(true);
+  const [dictRate, setDictRate] = useState<number>(0.95);
+  const [dictInput, setDictInput] = useState('');
+  const [dictResult, setDictResult] = useState<DictationGradeResult | null>(null);
+  const [dictWarn, setDictWarn] = useState<string | null>(null);
+
+  const dictPlayFlagRef = useRef(false);
+  const dictRateRef = useRef(0.95);
+  const dictChunkIdxRef = useRef(0);
+  dictRateRef.current = dictRate;
+  dictChunkIdxRef.current = dictChunkIdx;
+
+  useEffect(() => {
+    return () => {
+      dictPlayFlagRef.current = false;
+      stopSpeaking();
+    };
+  }, []);
+
+  const GAME_CARDS: Array<{
+    id: GameKind;
+    title: string;
+    subtitle: string;
+    detail: string;
+  }> = useMemo(
+    () => [
+      {
+        id: 'word_builder',
+        title: t.games.wordBuilderTitle,
+        subtitle: t.games.wordBuilderSub,
+        detail: t.games.wordBuilderDesc,
+      },
+      {
+        id: 'sentence_translate',
+        title: t.games.sentenceTranslateTitle,
+        subtitle: t.games.sentenceTranslateSub,
+        detail: t.games.sentenceTranslateDesc,
+      },
+      {
+        id: 'grammar_blank',
+        title: t.games.grammarBlankTitle,
+        subtitle: t.games.grammarBlankSub,
+        detail: t.games.grammarBlankDesc,
+      },
+      {
+        id: 'multiple_choice',
+        title: t.games.multipleChoiceTitle,
+        subtitle: t.games.multipleChoiceSub,
+        detail: t.games.multipleChoiceDesc,
+      },
+      {
+        id: 'dictation',
+        title: t.games.dictationTitle,
+        subtitle: t.games.dictationSub,
+        detail: t.games.dictationDesc,
+      },
+      {
+        id: 'matching_pairs',
+        title: t.games.matchingPairsTitle,
+        subtitle: t.games.matchingPairsSub,
+        detail: t.games.matchingPairsDesc,
+      },
+    ],
+    [t]
+  );
 
   const scopedWords = useMemo(() => {
     const filtered = words.filter((w) => {
@@ -158,15 +241,130 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
     return filtered.length > 0 ? filtered : words;
   }, [words, scope, levelFilter]);
 
+  const stopDictationAudio = useCallback(() => {
+    dictPlayFlagRef.current = false;
+    setDictIsPlaying(false);
+    stopSpeaking();
+  }, []);
+
+  const setupDictationSession = useCallback(
+    (mode: 'passages' | 'words', passageIdx = 0) => {
+      stopDictationAudio();
+      setDictResult(null);
+      setDictWarn(null);
+      setDictInput('');
+      setDictChunkIdx(0);
+
+      if (mode === 'words') {
+        const count = questionLimit > 0 ? Math.min(questionLimit, 20) : 10;
+        const picked = shuffle(scopedWords).slice(0, Math.max(3, count));
+        setDictTargetWords(picked);
+        setDictChunks(picked.map((w) => w.word));
+        setDictPassages([]);
+        setDictPassageIdx(0);
+      } else {
+        const list: DictationPassageItem[] = [];
+        for (const txt of texts) {
+          if (txt.rawText.trim().length > 15) {
+            const clippedSentences = txt.sentences.slice(0, 6).map((s) => s.en).join(' ');
+            list.push({
+              id: txt.id,
+              title: txt.title,
+              text: clippedSentences || txt.rawText.slice(0, 600),
+              targetWords: [],
+            });
+          }
+        }
+        const wordsWithExamples = shuffle(
+          scopedWords.filter((w) => w.examples.length > 0)
+        ).slice(0, 4);
+        if (wordsWithExamples.length >= 2) {
+          list.push({
+            id: 'vocab-compiled',
+            title:
+              lang === 'ru'
+                ? 'Предложения из вашего словаря'
+                : lang === 'en'
+                ? 'Sentences from Your Vocabulary'
+                : 'Sözlügiňizdäki sözlemler',
+            text: wordsWithExamples.map((w) => w.examples[0].en).join(' '),
+            targetWords: wordsWithExamples,
+          });
+        }
+        for (const sp of STARTER_PASSAGES) {
+          list.push({
+            id: sp.id,
+            title: sp.title,
+            text: sp.text,
+            targetWords: [],
+          });
+        }
+
+        const safeIdx = passageIdx % list.length;
+        const active = list[safeIdx];
+        setDictPassages(list);
+        setDictPassageIdx(safeIdx);
+        setDictTargetWords(active.targetWords);
+        setDictChunks(splitIntoDictationChunks(active.text));
+      }
+    },
+    [lang, questionLimit, scopedWords, stopDictationAudio, texts]
+  );
+
+  const playDictationFrom = useCallback(
+    (startIndex: number, chunksOverride?: string[]) => {
+      const targetChunks = chunksOverride ?? dictChunks;
+      if (targetChunks.length === 0) return;
+      const clamped = Math.max(0, Math.min(startIndex, targetChunks.length - 1));
+      dictPlayFlagRef.current = true;
+      setDictIsPlaying(true);
+      setDictChunkIdx(clamped);
+
+      if (!dictAutoNext) {
+        speakEnglish(targetChunks[clamped], {
+          rate: dictRateRef.current,
+          onEnd: () => {
+            dictPlayFlagRef.current = false;
+            setDictIsPlaying(false);
+          },
+          onError: () => {
+            dictPlayFlagRef.current = false;
+            setDictIsPlaying(false);
+          },
+        });
+        return;
+      }
+
+      speakSentencesSequentially(targetChunks, {
+        startIndex: clamped,
+        pauseBetweenMs: dictMode === 'words' ? 850 : 650,
+        rate: dictRateRef.current,
+        getRate: () => dictRateRef.current,
+        shouldContinue: () => dictPlayFlagRef.current,
+        onSentenceStart: (idx) => setDictChunkIdx(idx),
+        onComplete: () => {
+          dictPlayFlagRef.current = false;
+          setDictIsPlaying(false);
+        },
+      });
+    },
+    [dictAutoNext, dictChunks, dictMode]
+  );
+
   const startGame = (kind: GameKind) => {
+    stopDictationAudio();
     setActiveGame(kind);
     setCurrentIdx(0);
     setReviews([]);
     setLastRecord(null);
     setCurrentFeedback(null);
     setTextInput('');
-    setTileSlots([]);
     setSelectedChoice(null);
+
+    if (kind === 'dictation') {
+      setupDictationSession(dictMode, 0);
+      return;
+    }
 
     const applyLimit = <T,>(arr: T[]): T[] =>
       questionLimit > 0 ? arr.slice(0, questionLimit) : arr;
@@ -174,17 +372,25 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
     if (kind === 'sentence_translate') {
       const vocabSentences: GrammarQuestion[] = scopedWords
         .filter((w) => w.examples.length > 0)
-        .map((w) => ({
-          id: `vg-${w.id}`,
-          type: 'translate_tk_to_en',
-          promptTk: w.examples[0].tk,
-          hint: `Ulanylýan söz: ${w.word} (${w.turkmenTranslation})`,
-          expectedAnswers: [w.examples[0].en],
-          explanationTk: `Bu sözlemde "${w.word}" (${w.turkmenTranslation}) sözi ulanylýar. Dogry iňlisçe görnüşi: "${w.examples[0].en}".`,
-          topic: 'Söz baýlygy we Sözlem',
-          targetWord: w.word,
-          level: w.level,
-        }));
+        .map((w) => {
+          const exPrompt =
+            effectivePromptLang === 'ru' && w.examples[0].ru
+              ? w.examples[0].ru
+              : w.examples[0].tk;
+          const meaning = getWordMeaning(w, effectivePromptLang);
+          return {
+            id: `vg-${w.id}`,
+            type: 'translate_tk_to_en',
+            promptTk: exPrompt,
+            promptRu: w.examples[0].ru || w.examples[0].tk,
+            hint: `${w.word} (${meaning})`,
+            expectedAnswers: [w.examples[0].en],
+            explanationTk: `"${w.word}" (${meaning}) → "${w.examples[0].en}".`,
+            topic: t.games.sentenceTranslateTitle,
+            targetWord: w.word,
+            level: w.level,
+          };
+        });
       const explicitTranslate = grammarQuestions.filter(
         (g) =>
           g.type === 'translate_tk_to_en' &&
@@ -210,15 +416,19 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
           const ex = w.examples[0];
           const regex = new RegExp(`\\b${w.word}\\b`, 'i');
           const template = ex.en.replace(regex, '___');
+          const meaning = getWordMeaning(w, effectivePromptLang);
+          const promptSub =
+            effectivePromptLang === 'ru' ? ex.ru || ex.tk || meaning : ex.tk || meaning;
           return {
             id: `vb-${w.id}`,
             type: 'fill_blank',
-            promptTk: ex.tk,
-            englishTemplate: template === ex.en ? `${ex.en} (Söz: ___)` : template,
-            hint: `${w.turkmenTranslation} (${w.word[0]}...)`,
+            promptTk: promptSub,
+            promptRu: ex.ru || meaning,
+            englishTemplate: template === ex.en ? `${ex.en} (___)` : template,
+            hint: meaning,
             expectedAnswers: [w.word],
-            explanationTk: `Sözlemiň manysyna görä "${w.turkmenTranslation}" manysyny berýän "${w.word}" (${w.transcription}) sözi goýulmalydyr.`,
-            topic: 'Kontekstde söz ulanylyşy',
+            explanationTk: `"${w.word}" (${w.transcription}) — ${meaning}`,
+            topic: t.games.grammarBlankTitle,
             targetWord: w.word,
             level: w.level,
           };
@@ -230,7 +440,10 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
 
     const picked =
       kind === 'matching_pairs'
-        ? shuffle(scopedWords).slice(0, Math.min(questionLimit > 0 ? questionLimit : 8, 10))
+        ? shuffle(scopedWords).slice(
+            0,
+            Math.min(questionLimit > 0 ? questionLimit : 8, 10)
+          )
         : applyLimit(shuffle(scopedWords));
     setRoundWords(picked);
 
@@ -258,10 +471,11 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
           })),
           count: Math.min(questionLimit > 0 ? questionLimit : 8, 12),
           level: levelFilter !== 'ALL' ? levelFilter : undefined,
+          uiLang: lang,
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Sorag döredip bolmady.');
+      if (!res.ok) throw new Error(data.error || 'Error');
       const created: GrammarQuestion[] = (data.questions || []).map(
         (q: Omit<GrammarQuestion, 'id'>, idx: number) => ({
           ...q,
@@ -270,12 +484,10 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
       );
       if (created.length) {
         onAddGrammarQuestions(created);
-        setGenNotice(`${created.length} sany täze grammatika we terjime soragy goşuldy!`);
+        setGenNotice(`+${created.length}`);
       }
     } catch (err) {
-      setGenNotice(
-        err instanceof Error ? err.message : 'Soraglar döredilende säwlik boldy.'
-      );
+      setGenNotice(err instanceof Error ? err.message : 'Error');
     } finally {
       setIsGeneratingGrammar(false);
     }
@@ -284,21 +496,57 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
   const currentWord = roundWords[currentIdx] ?? null;
   const currentGrammar = roundGrammar[currentIdx] ?? null;
 
-  const scrambledTiles = useMemo(() => {
-    if (activeGame !== 'word_builder' || !currentWord) return [];
-    const chars = currentWord.word.toLowerCase().split('');
-    return shuffle(chars.map((char, idx) => ({ char, idx })));
-  }, [activeGame, currentWord]);
-
   const mcOptions = useMemo(() => {
     if (activeGame !== 'multiple_choice' || !currentWord) return [];
+    const targetMeaning = getWordMeaning(currentWord, effectivePromptLang);
     const distractors = shuffle(
       words.filter((w) => w.id !== currentWord.id)
     )
       .slice(0, 3)
-      .map((w) => w.turkmenTranslation);
-    return shuffle([currentWord.turkmenTranslation, ...distractors]);
-  }, [activeGame, currentWord, words]);
+      .map((w) => getWordMeaning(w, effectivePromptLang));
+    return shuffle([targetMeaning, ...distractors]);
+  }, [activeGame, currentWord, effectivePromptLang, words]);
+
+  const recordGameTopicOutcome = useCallback(
+    (game: GameKind, reviewItems: QuestionReviewItem[]) => {
+      const correctCount = reviewItems.filter((r) => r.isCorrect).length;
+      const total = Math.max(1, reviewItems.length);
+      if (game === 'word_builder') {
+        onRecordTopicStat(
+          'vocab-recall',
+          t.games.wordBuilderTitle,
+          'vocab',
+          correctCount,
+          total
+        );
+      } else if (game === 'multiple_choice') {
+        onRecordTopicStat(
+          'vocab-choice',
+          t.games.multipleChoiceTitle,
+          'vocab',
+          correctCount,
+          total
+        );
+      } else if (game === 'sentence_translate') {
+        onRecordTopicStat(
+          'sentence-translate',
+          t.games.sentenceTranslateTitle,
+          'grammar',
+          correctCount,
+          total
+        );
+      } else if (game === 'grammar_blank') {
+        onRecordTopicStat(
+          'grammar-blank',
+          t.games.grammarBlankTitle,
+          'grammar',
+          correctCount,
+          total
+        );
+      }
+    },
+    [onRecordTopicStat, t]
+  );
 
   const advanceOrFinish = useCallback(
     (nextReviews: QuestionReviewItem[]) => {
@@ -318,23 +566,33 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
             isCorrect: r.isCorrect,
           }))
         );
+        if (activeGame) {
+          recordGameTopicOutcome(activeGame, nextReviews);
+        }
         setLastRecord(record);
       } else {
         setCurrentIdx((i) => i + 1);
         setCurrentFeedback(null);
         setTextInput('');
-        setTileSlots([]);
         setSelectedChoice(null);
       }
     },
-    [activeGame, currentIdx, onFinishGame, roundGrammar.length, roundWords.length]
+    [
+      GAME_CARDS,
+      activeGame,
+      currentIdx,
+      onFinishGame,
+      recordGameTopicOutcome,
+      roundGrammar.length,
+      roundWords.length,
+    ]
   );
 
   // Auto-focus cursor into input box whenever moving to a new question
   useEffect(() => {
     if (!activeGame || lastRecord || currentFeedback) return;
     const timer = setTimeout(() => {
-      if (activeGame === 'word_builder' || activeGame === 'dictation') {
+      if (activeGame === 'word_builder') {
         textInputRef.current?.focus();
       } else if (
         activeGame === 'sentence_translate' ||
@@ -359,25 +617,23 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeGame, lastRecord, currentFeedback, advanceOrFinish, reviews]);
 
+  // Pure Memory Word Builder (NO letter hints!)
   const submitWordBuilder = (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!currentWord || currentFeedback) return;
-    const answer = (
-      textInput.trim() || tileSlots.map((t) => t.char).join('')
-    ).trim();
+    const answer = textInput.trim();
     if (!answer) return;
 
+    const meaning = getWordMeaning(currentWord, effectivePromptLang);
     const isCorrect =
       answer.toLowerCase() === currentWord.word.toLowerCase();
     const review: QuestionReviewItem = {
-      prompt: currentWord.turkmenTranslation,
+      prompt: meaning,
       userAnswer: answer,
       correctAnswer: currentWord.word,
       isCorrect,
-      explanationTk: `${currentWord.word} (${currentWord.transcription} · ${currentWord.phoneticGuide}) — "${currentWord.turkmenTranslation}". ${
-        currentWord.examples[0]
-          ? `Mysal: ${currentWord.examples[0].en}`
-          : ''
+      explanationTk: `${currentWord.word} (${currentWord.transcription} · ${currentWord.phoneticGuide}) — "${meaning}". ${
+        currentWord.examples[0] ? `${currentWord.examples[0].en}` : ''
       }`,
       wordId: currentWord.id,
       wordText: currentWord.word,
@@ -389,36 +645,15 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
   const submitMultipleChoice = (choice: string) => {
     if (!currentWord || currentFeedback) return;
     setSelectedChoice(choice);
-    const isCorrect = choice === currentWord.turkmenTranslation;
+    const targetMeaning = getWordMeaning(currentWord, effectivePromptLang);
+    const isCorrect = choice === targetMeaning;
     const review: QuestionReviewItem = {
       prompt: `${currentWord.word} (${currentWord.transcription})`,
       userAnswer: choice,
-      correctAnswer: currentWord.turkmenTranslation,
+      correctAnswer: targetMeaning,
       isCorrect,
-      explanationTk: `"${currentWord.word}" sözüniň takyk türkmençe terjimesi: "${currentWord.turkmenTranslation}". ${
-        currentWord.examples[0]
-          ? `Sözlemde: "${currentWord.examples[0].en}" — ${currentWord.examples[0].tk}`
-          : ''
-      }`,
-      wordId: currentWord.id,
-      wordText: currentWord.word,
-    };
-    setCurrentFeedback(review);
-    setReviews((prev) => [...prev, review]);
-  };
-
-  const submitDictation = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!currentWord || currentFeedback || !textInput.trim()) return;
-    const isCorrect =
-      textInput.trim().toLowerCase() === currentWord.word.toLowerCase();
-    const review: QuestionReviewItem = {
-      prompt: `Aýdylyşy diňläp ýazmak (${currentWord.turkmenTranslation})`,
-      userAnswer: textInput.trim(),
-      correctAnswer: currentWord.word,
-      isCorrect,
-      explanationTk: `Dogry ýazuwy: "${currentWord.word}" (${currentWord.transcription}). ${
-        currentWord.pronunciationNote || ''
+      explanationTk: `"${currentWord.word}" — "${targetMeaning}". ${
+        currentWord.examples[0] ? `"${currentWord.examples[0].en}"` : ''
       }`,
       wordId: currentWord.id,
       wordText: currentWord.word,
@@ -431,6 +666,17 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
     e?.preventDefault();
     if (!currentGrammar || currentFeedback || !textInput.trim()) return;
     const answer = textInput.trim();
+
+    const localizedPrompt =
+      lang === 'ru' && currentGrammar.promptRu
+        ? currentGrammar.promptRu
+        : currentGrammar.promptTk;
+    const localizedExplain =
+      lang === 'ru' && currentGrammar.explanationRu
+        ? currentGrammar.explanationRu
+        : lang === 'en' && currentGrammar.explanationEn
+        ? currentGrammar.explanationEn
+        : currentGrammar.explanationTk;
 
     const matchedWordObj = currentGrammar.targetWord
       ? words.find(
@@ -447,24 +693,25 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             mode: currentGrammar.type,
-            promptTk: currentGrammar.promptTk,
+            promptTk: localizedPrompt,
             englishTemplate: currentGrammar.englishTemplate,
             userAnswer: answer,
             expectedAnswers: currentGrammar.expectedAnswers,
             targetWord: currentGrammar.targetWord,
+            uiLang: lang,
           }),
         });
         const data = await res.json();
         if (res.ok) {
           const review: QuestionReviewItem = {
             prompt: currentGrammar.englishTemplate
-              ? `${currentGrammar.promptTk} — ${currentGrammar.englishTemplate}`
-              : currentGrammar.promptTk,
+              ? `${localizedPrompt} — ${currentGrammar.englishTemplate}`
+              : localizedPrompt,
             userAnswer: answer,
             correctAnswer:
               data.correctedAnswer || currentGrammar.expectedAnswers[0],
             isCorrect: Boolean(data.isCorrect),
-            explanationTk: `${data.explanationTk || currentGrammar.explanationTk}${
+            explanationTk: `${data.explanationTk || localizedExplain}${
               data.grammarTipTk ? ` (${data.grammarTipTk})` : ''
             }`,
             wordId: matchedWordObj?.id,
@@ -476,7 +723,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
           return;
         }
       } catch {
-        // Fall back to offline evaluation seamlessly
+        // Offline fallback below
       } finally {
         setIsEvaluating(false);
       }
@@ -488,12 +735,12 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
     );
     const review: QuestionReviewItem = {
       prompt: currentGrammar.englishTemplate
-        ? `${currentGrammar.promptTk} — ${currentGrammar.englishTemplate}`
-        : currentGrammar.promptTk,
+        ? `${localizedPrompt} — ${currentGrammar.englishTemplate}`
+        : localizedPrompt,
       userAnswer: answer,
       correctAnswer: currentGrammar.expectedAnswers[0],
       isCorrect,
-      explanationTk: currentGrammar.explanationTk,
+      explanationTk: localizedExplain,
       wordId: matchedWordObj?.id,
       wordText: matchedWordObj?.word || currentGrammar.topic,
     };
@@ -512,30 +759,83 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
       if (nextMatched.size === matchLeft.length) {
         const finalReviews: QuestionReviewItem[] = matchLeft.map((w) => {
           const hadMistake = wrongMatchAttempts.has(w.id);
+          const meaning = getWordMeaning(w, effectivePromptLang);
           return {
             prompt: w.word,
-            userAnswer: hadMistake ? 'Ýalňyş synanyşyk bilen' : w.turkmenTranslation,
-            correctAnswer: w.turkmenTranslation,
+            userAnswer: hadMistake ? '—' : meaning,
+            correctAnswer: meaning,
             isCorrect: !hadMistake,
-            explanationTk: `${w.word} (${w.transcription}) — ${w.turkmenTranslation}`,
+            explanationTk: `${w.word} (${w.transcription}) — ${meaning}`,
             wordId: w.id,
             wordText: w.word,
           };
         });
         setReviews(finalReviews);
         const record = onFinishGame(
-          'Jübüt Tapmak',
+          t.games.matchingPairsTitle,
           finalReviews.map((r) => ({
             wordId: r.wordId,
             wordText: r.wordText,
             isCorrect: r.isCorrect,
           }))
         );
+        onRecordTopicStat(
+          'vocab-matching',
+          t.games.matchingPairsTitle,
+          'vocab',
+          finalReviews.filter((r) => r.isCorrect).length,
+          Math.max(1, finalReviews.length)
+        );
         setLastRecord(record);
       }
     } else {
       setWrongMatchAttempts((prev) => new Set(prev).add(pickedLeftId));
       setPickedLeftId(null);
+    }
+  };
+
+  const handleGradeDictation = () => {
+    if (!dictInput.trim()) {
+      setDictWarn(t.games.dictationEmptyWarn);
+      return;
+    }
+    stopDictationAudio();
+    setDictWarn(null);
+
+    const expectedFull =
+      dictMode === 'words'
+        ? dictChunks.join(' ')
+        : dictPassages[dictPassageIdx]?.text || dictChunks.join(' ');
+
+    const result = computeDictationDiff(expectedFull, dictInput);
+    setDictResult(result);
+
+    onRecordTopicStat(
+      'dictation',
+      t.games.dictationTitle,
+      'dictation',
+      result.exactCount,
+      Math.max(1, result.totalExpected)
+    );
+
+    // Update known/unknown stats for target words in dictation
+    if (dictTargetWords.length > 0) {
+      const typedNormSet = new Set(
+        dictInput
+          .toLowerCase()
+          .replace(/’/g, "'")
+          .split(/\s+/)
+          .map((s) => s.replace(/^[^a-z']+|[^a-z']+$/g, ''))
+          .filter(Boolean)
+      );
+      onFinishGame(
+        t.games.dictationTitle,
+        dictTargetWords.map((w) => ({
+          wordId: w.id,
+          wordText: w.word,
+          isCorrect: typedNormSet.has(w.word.toLowerCase()),
+        }))
+      );
     }
   };
 
@@ -546,10 +846,10 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="max-w-2xl">
             <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
-              Öwreniş Oýunlary we Grammatika Testleri
+              {t.games.title}
             </h1>
             <p className="mt-1.5 text-sm sm:text-base text-slate-600 dark:text-slate-400">
-              Ýat tutan sözleriňizi tötänleýin barlaň. Öň bilýän sözüňizde ýalňyşsaňyz, ol awtomatik «Bilmeýän sözler» sanawyna gaýdyp goşulýar.
+              {t.games.subtitle}
             </p>
           </div>
 
@@ -565,7 +865,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
               ) : (
                 <Sparkles className="h-3.5 w-3.5" />
               )}
-              <span>Sözlerimden täze grammatika soraglary döret</span>
+              <span>{t.games.generateOnlineBtn}</span>
             </button>
           )}
         </div>
@@ -580,7 +880,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
         <div className="rounded-xl border border-slate-200 bg-white px-5 py-4 space-y-3.5 dark:border-slate-800 dark:bg-[#131924]">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <span className="text-sm font-medium text-slate-700 dark:text-slate-300">
-              Haýsy sözlerden test etmeli?
+              {t.games.scopePrompt}
             </span>
             <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-[#0B0F17]">
               <button
@@ -592,7 +892,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
                     : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
-                Bilmeýän sözler ({words.filter((w) => w.status === 'unknown').length})
+                {t.games.unknownWords} ({words.filter((w) => w.status === 'unknown').length})
               </button>
               <button
                 type="button"
@@ -603,7 +903,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
                     : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
-                Bilýän sözler ({words.filter((w) => w.status === 'known').length})
+                {t.games.knownWords} ({words.filter((w) => w.status === 'known').length})
               </button>
               <button
                 type="button"
@@ -614,16 +914,15 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
                     : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
-                Ähli sözler ({words.length})
+                {t.games.allWords} ({words.length})
               </button>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-4 border-t border-slate-100 pt-3 dark:border-slate-800/80 text-xs">
-            {/* CEFR filter */}
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-slate-500 dark:text-slate-400 mr-1">
-                Dereje:
+                {t.games.levelLabel}
               </span>
               <button
                 type="button"
@@ -634,7 +933,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
                     : 'bg-slate-100 text-slate-600 dark:bg-[#0B0F17] dark:text-slate-400'
                 }`}
               >
-                Ählisi
+                {t.games.allLabel}
               </button>
               {CEFR_LEVELS.map((lvl) => (
                 <button
@@ -652,10 +951,9 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
               ))}
             </div>
 
-            {/* Question Count Limit */}
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-slate-500 dark:text-slate-400 mr-1">
-                Sorag sany:
+                {t.games.questionLimitLabel}
               </span>
               {[5, 10, 15, 20, 30, 0].map((num) => (
                 <button
@@ -668,7 +966,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
                       : 'bg-slate-100 text-slate-600 dark:bg-[#0B0F17] dark:text-slate-400'
                   }`}
                 >
-                  {num === 0 ? 'Ählisi' : num}
+                  {num === 0 ? t.games.allLabel : num}
                 </button>
               ))}
               <input
@@ -680,12 +978,36 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
                   const val = Number(e.target.value);
                   setQuestionLimit(val > 0 ? Math.min(200, val) : 0);
                 }}
-                placeholder="Özüň"
-                aria-label="Sorag sanyny el bilen ýaz"
-                className="w-16 rounded-md border border-slate-300 bg-slate-50 px-2 py-1 font-mono text-xs tabular-nums dark:border-slate-700 dark:bg-[#0B0F17]"
+                placeholder={t.games.customLimitPlaceholder}
+                aria-label={t.games.questionLimitLabel}
+                className="w-16 rounded-md border border-slate-300 bg-slate-50 px-2 py-1 font-mono text-base sm:text-xs tabular-nums dark:border-slate-700 dark:bg-[#0B0F17]"
               />
             </div>
           </div>
+
+          {lang === 'en' && onChangeGamePromptLang && (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3 dark:border-slate-800/80 text-xs">
+              <span className="text-slate-600 dark:text-slate-300 font-medium">
+                {t.games.gamePromptLangLabel}
+              </span>
+              <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-[#0B0F17]">
+                {(['tk', 'ru'] as const).map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => onChangeGamePromptLang(code)}
+                    className={`rounded-md px-3 py-1 text-xs font-bold uppercase cursor-pointer ${
+                      effectivePromptLang === code
+                        ? 'bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    {code}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* 3x2 Game Grid */}
@@ -711,7 +1033,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
                 </p>
               </div>
               <div className="mt-5 pt-3 border-t border-slate-100 dark:border-slate-800/80 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                Başla →
+                {t.games.startBtn}
               </div>
             </button>
           ))}
@@ -731,10 +1053,10 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-5 dark:border-slate-800">
             <div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {lastRecord.gameType} · Netije
+                {lastRecord.gameType} · {t.games.resultLabel}
               </p>
               <h2 className="mt-1 font-display text-3xl font-bold text-slate-900 dark:text-slate-50 tabular-nums">
-                {lastRecord.correctCount} / {lastRecord.totalQuestions} Dogry ({percent}%)
+                {lastRecord.correctCount} / {lastRecord.totalQuestions} {t.games.correct} ({percent}%)
               </h2>
             </div>
 
@@ -745,15 +1067,18 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 cursor-pointer"
               >
                 <RotateCcw className="h-4 w-4" />
-                <span>Täzeden oýna</span>
+                <span>{t.games.playAgain}</span>
               </button>
               <button
                 type="button"
-                onClick={() => setActiveGame(null)}
+                onClick={() => {
+                  stopDictationAudio();
+                  setActiveGame(null);
+                }}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-[#1A2232] cursor-pointer"
               >
                 <ArrowLeft className="h-4 w-4" />
-                <span>Oýunlar</span>
+                <span>{t.games.backToGames}</span>
               </button>
             </div>
           </div>
@@ -764,7 +1089,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
               {lastRecord.promotedWords.length > 0 && (
                 <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-4">
                   <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                    Bilýän sözlere geçdi ({lastRecord.promotedWords.length})
+                    {t.games.promotedTitle} ({lastRecord.promotedWords.length})
                   </p>
                   <p className="mt-1 text-sm text-emerald-900 dark:text-emerald-100">
                     {lastRecord.promotedWords.join(', ')}
@@ -774,7 +1099,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
               {lastRecord.demotedWords.length > 0 && (
                 <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4">
                   <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">
-                    Ýalňyşyldy — Bilmeýänlere gaýtaryldy ({lastRecord.demotedWords.length})
+                    {t.games.demotedTitle} ({lastRecord.demotedWords.length})
                   </p>
                   <p className="mt-1 text-sm text-amber-900 dark:text-amber-100">
                     {lastRecord.demotedWords.join(', ')}
@@ -786,7 +1111,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
 
           <div className="mt-6 space-y-4">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Soraglar boýunça jikme-jik netije we düşündirişler
+              {t.games.detailedResultsTitle}
             </h3>
             {reviews.map((item, idx) => (
               <div
@@ -796,7 +1121,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Sorag {idx + 1}
+                      {t.games.questionPrefix} {idx + 1}
                     </p>
                     <p className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
                       {item.prompt}
@@ -812,12 +1137,12 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
                     {item.isCorrect ? (
                       <>
                         <CheckCircle2 className="h-4 w-4" />
-                        <span>Dogry</span>
+                        <span>{t.games.correct}</span>
                       </>
                     ) : (
                       <>
                         <XCircle className="h-4 w-4" />
-                        <span>Ýalňyş</span>
+                        <span>{t.games.wrong}</span>
                       </>
                     )}
                   </span>
@@ -825,13 +1150,17 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
 
                 <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                   <div className="rounded bg-slate-50 px-3 py-2 dark:bg-[#0B0F17]">
-                    <span className="text-slate-500 dark:text-slate-400">Siziň jogabyňyz: </span>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {t.games.yourAnswer}:{' '}
+                    </span>
                     <span className="font-medium text-slate-900 dark:text-slate-100">
                       {item.userAnswer}
                     </span>
                   </div>
                   <div className="rounded bg-slate-50 px-3 py-2 dark:bg-[#0B0F17]">
-                    <span className="text-slate-500 dark:text-slate-400">Dogry jogap: </span>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {t.games.correctAnswer}:{' '}
+                    </span>
                     <span className="font-semibold text-emerald-700 dark:text-emerald-300">
                       {item.correctAnswer}
                     </span>
@@ -839,7 +1168,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
                 </div>
 
                 <p className="mt-2.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                  <strong>Düşündiriş:</strong> {item.explanationTk}
+                  <strong>{t.games.explanationLabel}:</strong> {item.explanationTk}
                 </p>
               </div>
             ))}
@@ -857,116 +1186,100 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
 
   return (
     <section className="mx-auto max-w-3xl space-y-5">
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <button
           type="button"
-          onClick={() => setActiveGame(null)}
+          onClick={() => {
+            stopDictationAudio();
+            setActiveGame(null);
+          }}
           className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 cursor-pointer"
         >
           <ArrowLeft className="h-4 w-4" />
-          <span>Oýunlara gaýt</span>
+          <span>{t.games.backToGames}</span>
         </button>
 
-        {activeGame !== 'matching_pairs' && totalCount > 0 && (
-          <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
-            Sorag {currentIdx + 1} / {totalCount}
-          </span>
-        )}
+        <div className="flex items-center gap-3">
+          {lang === 'en' && onChangeGamePromptLang && (
+            <div className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/5 px-1.5 py-0.5 text-[11px]">
+              {(['tk', 'ru'] as const).map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => onChangeGamePromptLang(code)}
+                  className={`rounded px-2 py-0.5 font-bold uppercase cursor-pointer ${
+                    effectivePromptLang === code
+                      ? 'bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {code}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {activeGame !== 'matching_pairs' &&
+            activeGame !== 'dictation' &&
+            totalCount > 0 && (
+              <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                {t.games.questionCounter} {currentIdx + 1} / {totalCount}
+              </span>
+            )}
+        </div>
       </div>
 
-      {/* 1. WORD BUILDER */}
+      {/* 1. WORD RECALL (NO LETTER HINTS!) */}
       {activeGame === 'word_builder' && currentWord && (
-        <div className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8 space-y-6 dark:border-slate-800 dark:bg-[#131924]">
+        <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-8 space-y-6 dark:border-slate-800 dark:bg-[#131924]">
           <div className="flex items-start justify-between gap-4">
             <div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Söz Döretmek · {currentWord.level} · {currentWord.partOfSpeech}
+                {t.games.wordBuilderTitle} · {currentWord.level} · {currentWord.partOfSpeech}
               </p>
-              <h2 className="mt-1 font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-50">
-                {currentWord.turkmenTranslation}
+              <h2 className="mt-1.5 font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-50">
+                {getWordMeaning(currentWord, effectivePromptLang)}
               </h2>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Başlangyç harpy: <span className="font-mono font-semibold">{currentWord.word[0]}</span> · Uzynlygy: <span className="font-mono tabular-nums">{currentWord.word.length}</span> harp
+              <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+                {t.games.wordBuilderNoHintNote}
               </p>
             </div>
             <button
               type="button"
               onClick={() => speakEnglish(currentWord.word, { rate: 0.9 })}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-[#1A2232] cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-[#1A2232] cursor-pointer shrink-0"
             >
               <Volume2 className="h-4 w-4 text-sky-500" />
-              <span>Diňle</span>
+              <span>{t.games.listenBtn}</span>
             </button>
-          </div>
-
-          <div className="space-y-3">
-            <div className="min-h-[48px] flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 dark:border-slate-800 dark:bg-[#0B0F17]">
-              {tileSlots.length === 0 ? (
-                <span className="text-xs text-slate-400">
-                  Aşakdaky harplara basyň ýa-da klawiaturadan ýazyň...
-                </span>
-              ) : (
-                tileSlots.map((slot, i) => (
-                  <button
-                    key={`${slot.idx}-${i}`}
-                    type="button"
-                    disabled={Boolean(currentFeedback)}
-                    onClick={() =>
-                      setTileSlots((prev) => prev.filter((_, idx) => idx !== i))
-                    }
-                    className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 font-mono text-base font-semibold text-emerald-800 dark:text-emerald-200 cursor-pointer"
-                  >
-                    {slot.char}
-                  </button>
-                ))
-              )}
-            </div>
-
-            <div className="flex flex-wrap gap-2">
-              {scrambledTiles.map((tile) => {
-                const used = tileSlots.some((s) => s.idx === tile.idx);
-                return (
-                  <button
-                    key={tile.idx}
-                    type="button"
-                    disabled={used || Boolean(currentFeedback)}
-                    onClick={() => setTileSlots((prev) => [...prev, tile])}
-                    className={`rounded-lg border px-3.5 py-2 font-mono text-base font-semibold transition-colors cursor-pointer ${
-                      used
-                        ? 'opacity-30 border-slate-200 dark:border-slate-800 cursor-not-allowed'
-                        : 'border-slate-300 bg-white text-slate-900 hover:border-emerald-500 dark:border-slate-700 dark:bg-[#1A2232] dark:text-slate-100'
-                    }`}
-                  >
-                    {tile.char}
-                  </button>
-                );
-              })}
-            </div>
           </div>
 
           <form onSubmit={submitWordBuilder} className="flex flex-wrap gap-3">
             <input
               ref={textInputRef}
               type="text"
+              autoComplete="off"
+              spellCheck={false}
               disabled={Boolean(currentFeedback)}
               value={textInput}
               onChange={(e) => setTextInput(e.target.value)}
-              placeholder="Ýa-da göni klawiaturadan iňlis sözüni ýazyň (Enter = Barla / Indiki)..."
-              className="flex-1 min-w-[220px] rounded-lg border border-slate-300 bg-slate-50 px-4 py-2.5 text-sm text-slate-900 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+              placeholder={t.games.wordBuilderPlaceholder}
+              className="flex-1 min-w-[220px] rounded-lg border border-slate-300 bg-slate-50 px-4 py-3 text-base text-slate-900 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
             />
             {!currentFeedback && (
               <button
                 type="submit"
-                disabled={!textInput.trim() && tileSlots.length === 0}
-                className="rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-slate-950 cursor-pointer"
+                disabled={!textInput.trim()}
+                className="rounded-lg bg-emerald-600 px-5 py-3 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-slate-950 cursor-pointer"
               >
-                Barla
+                {t.games.checkBtn}
               </button>
             )}
           </form>
 
           {currentFeedback && (
             <FeedbackBox
+              lang={lang}
               feedback={currentFeedback}
               isLast={currentIdx + 1 >= totalCount}
               onNext={() => advanceOrFinish(reviews)}
@@ -977,11 +1290,11 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
 
       {/* 2. MULTIPLE CHOICE */}
       {activeGame === 'multiple_choice' && currentWord && (
-        <div className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8 space-y-6 dark:border-slate-800 dark:bg-[#131924]">
+        <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-8 space-y-6 dark:border-slate-800 dark:bg-[#131924]">
           <div className="flex items-start justify-between gap-4">
             <div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Tiz Saýlama · {currentWord.level} · {currentWord.partOfSpeech}
+                {t.games.multipleChoiceTitle} · {currentWord.level} · {currentWord.partOfSpeech}
               </p>
               <h2 className="mt-1 font-display text-3xl font-bold text-slate-900 dark:text-slate-50">
                 {currentWord.word}
@@ -996,14 +1309,15 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-[#1A2232] cursor-pointer"
             >
               <Volume2 className="h-4 w-4 text-sky-500" />
-              <span>Diňle</span>
+              <span>{t.games.listenBtn}</span>
             </button>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {mcOptions.map((opt) => {
+              const targetMeaning = getWordMeaning(currentWord, effectivePromptLang);
               const isSelected = selectedChoice === opt;
-              const isTrueOption = opt === currentWord.turkmenTranslation;
+              const isTrueOption = opt === targetMeaning;
               let style =
                 'border-slate-200 bg-slate-50 hover:border-emerald-500/60 dark:border-slate-800 dark:bg-[#0B0F17] dark:hover:border-emerald-500/60';
               if (currentFeedback) {
@@ -1021,7 +1335,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
                   type="button"
                   disabled={Boolean(currentFeedback)}
                   onClick={() => submitMultipleChoice(opt)}
-                  className={`rounded-lg border p-4 text-left text-sm font-medium transition-colors cursor-pointer ${style}`}
+                  className={`rounded-lg border p-4 min-h-[48px] text-left text-sm font-medium transition-colors cursor-pointer ${style}`}
                 >
                   {opt}
                 </button>
@@ -1031,6 +1345,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
 
           {currentFeedback && (
             <FeedbackBox
+              lang={lang}
               feedback={currentFeedback}
               isLast={currentIdx + 1 >= totalCount}
               onNext={() => advanceOrFinish(reviews)}
@@ -1043,16 +1358,18 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
       {(activeGame === 'sentence_translate' ||
         activeGame === 'grammar_blank') &&
         currentGrammar && (
-          <div className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8 space-y-5 dark:border-slate-800 dark:bg-[#131924]">
+          <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-8 space-y-5 dark:border-slate-800 dark:bg-[#131924]">
             <div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {currentGrammar.topic} ·{' '}
                 {activeGame === 'grammar_blank'
-                  ? 'Boşluga dogry sözi ýazyň'
-                  : 'Türkmençeden iňlisçä terjime ediň'}
+                  ? t.games.writeMissingPrompt
+                  : t.games.translatePrompt}
               </p>
               <h2 className="mt-2 font-display text-xl sm:text-2xl font-semibold text-slate-900 dark:text-slate-50 leading-snug">
-                {currentGrammar.promptTk}
+                {effectivePromptLang === 'ru' && currentGrammar.promptRu
+                  ? currentGrammar.promptRu
+                  : currentGrammar.promptTk}
               </h2>
               {currentGrammar.englishTemplate && (
                 <p className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 font-mono text-sm sm:text-base text-slate-900 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-100">
@@ -1062,7 +1379,9 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
               {currentGrammar.hint && (
                 <p className="mt-2 inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                   <HelpCircle className="h-3.5 w-3.5" />
-                  <span>Kömek: {currentGrammar.hint}</span>
+                  <span>
+                    {t.games.hintPrefix} {currentGrammar.hint}
+                  </span>
                 </p>
               )}
             </div>
@@ -1084,8 +1403,8 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
                 }}
                 placeholder={
                   activeGame === 'grammar_blank'
-                    ? 'Boşluga gelmeli sözi ýazyň (Enter = Barla)...'
-                    : 'Iňlis dilindäki terjimesini ýazyň (Enter = Barla)...'
+                    ? t.games.grammarBlankPlaceholder
+                    : t.games.sentenceTranslatePlaceholder
                 }
                 className="w-full rounded-lg border border-slate-300 bg-slate-50 px-4 py-3 text-sm sm:text-base text-slate-900 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
               />
@@ -1098,10 +1417,10 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
                   {isEvaluating ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
-                      <span>Barlanýar...</span>
+                      <span>{t.games.checkingBtn}</span>
                     </>
                   ) : (
-                    <span>Jogaby barla</span>
+                    <span>{t.games.checkBtn}</span>
                   )}
                 </button>
               )}
@@ -1109,6 +1428,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
 
             {currentFeedback && (
               <FeedbackBox
+                lang={lang}
                 feedback={currentFeedback}
                 isLast={currentIdx + 1 >= totalCount}
                 onNext={() => advanceOrFinish(reviews)}
@@ -1117,72 +1437,363 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
           </div>
         )}
 
-      {/* 4. DICTATION (LISTEN & TYPE) */}
-      {activeGame === 'dictation' && currentWord && (
-        <div className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8 space-y-6 dark:border-slate-800 dark:bg-[#131924]">
-          <div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Eşit we Ýaz · {currentWord.level} · Many kömegi: {currentWord.turkmenTranslation}
-            </p>
-            <div className="mt-4 flex flex-wrap items-center gap-3">
+      {/* 4. FULL AUDIO DICTATION STUDIO (SPEED / REWIND / REPEAT / FORWARD / DIFF GRADING) */}
+      {activeGame === 'dictation' && (
+        <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-8 space-y-6 dark:border-slate-800 dark:bg-[#131924]">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+            <div>
+              <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-50">
+                {t.games.dictationTitle}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {t.games.dictationSub}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-[#0B0F17]">
               <button
                 type="button"
-                onClick={() => speakEnglish(currentWord.word, { rate: 0.95 })}
-                className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-5 py-3 text-sm font-semibold text-white hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950 cursor-pointer"
+                onClick={() => {
+                  setDictMode('passages');
+                  setupDictationSession('passages', 0);
+                }}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                  dictMode === 'passages'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-[#1A2232] dark:text-emerald-300'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
               >
-                <Volume2 className="h-4 w-4" />
-                <span>Sözi diňle (1.0×)</span>
+                {t.games.dictationModePassages}
               </button>
               <button
                 type="button"
-                onClick={() => speakEnglish(currentWord.word, { rate: 0.65 })}
-                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-4 py-3 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-[#1A2232] cursor-pointer"
+                onClick={() => {
+                  setDictMode('words');
+                  setupDictationSession('words', 0);
+                }}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                  dictMode === 'words'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-[#1A2232] dark:text-emerald-300'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
               >
-                <span>Haýal diňle (0.65×)</span>
+                {t.games.dictationModeWords}
               </button>
             </div>
           </div>
 
-          <form onSubmit={submitDictation} className="flex flex-wrap gap-3">
-            <input
-              ref={textInputRef}
-              type="text"
-              disabled={Boolean(currentFeedback)}
-              value={textInput}
-              onChange={(e) => setTextInput(e.target.value)}
-              placeholder="Eşiden iňlis sözüňizi ýazyň (Enter = Barla)..."
-              className="flex-1 min-w-[220px] rounded-lg border border-slate-300 bg-slate-50 px-4 py-2.5 text-sm text-slate-900 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
-            />
-            {!currentFeedback && (
-              <button
-                type="submit"
-                disabled={!textInput.trim()}
-                className="rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-slate-950 cursor-pointer"
-              >
-                Barla
-              </button>
-            )}
-          </form>
+          {/* Passage switcher if in passage mode */}
+          {dictMode === 'passages' && dictPassages.length > 0 && (
+            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              {dictPassages.map((p, idx) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setupDictationSession('passages', idx)}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                    idx === dictPassageIdx
+                      ? 'border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-semibold'
+                      : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-400'
+                  }`}
+                >
+                  {p.title}
+                </button>
+              ))}
+            </div>
+          )}
 
-          {currentFeedback && (
-            <FeedbackBox
-              feedback={currentFeedback}
-              isLast={currentIdx + 1 >= totalCount}
-              onNext={() => advanceOrFinish(reviews)}
+          {/* Audio Player Transport Controls */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5 space-y-4 dark:border-slate-800 dark:bg-[#0B0F17]/70">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (dictIsPlaying) {
+                      stopDictationAudio();
+                    } else {
+                      playDictationFrom(dictChunkIdx);
+                    }
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-4 py-2.5 sm:py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                    dictIsPlaying
+                      ? 'bg-rose-600 text-white hover:bg-rose-700'
+                      : 'bg-sky-600 text-white hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950'
+                  }`}
+                >
+                  {dictIsPlaying ? (
+                    <>
+                      <Pause className="h-3.5 w-3.5" />
+                      <span>{t.games.dictationPause}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="h-3.5 w-3.5" />
+                      <span>{t.games.dictationPlayAll}</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const prev = Math.max(0, dictChunkIdx - 1);
+                    stopSpeaking();
+                    playDictationFrom(prev);
+                  }}
+                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2.5 sm:py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#131924] dark:text-slate-200 dark:hover:bg-[#1A2232] cursor-pointer"
+                >
+                  <SkipBack className="h-3.5 w-3.5" />
+                  <span>{t.games.dictationRewind}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopSpeaking();
+                    playDictationFrom(dictChunkIdx);
+                  }}
+                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2.5 sm:py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#131924] dark:text-slate-200 dark:hover:bg-[#1A2232] cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>{t.games.dictationRepeat}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = Math.min(dictChunks.length - 1, dictChunkIdx + 1);
+                    stopSpeaking();
+                    playDictationFrom(next);
+                  }}
+                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2.5 sm:py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#131924] dark:text-slate-200 dark:hover:bg-[#1A2232] cursor-pointer"
+                >
+                  <span>{t.games.dictationForward}</span>
+                  <SkipForward className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <span className="font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300">
+                {t.games.dictationChunkLabel} {dictChunks.length ? dictChunkIdx + 1 : 0} / {dictChunks.length}
+              </span>
+            </div>
+
+            {/* Speed Controls + Auto-Advance */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-3 dark:border-slate-800 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-slate-500 dark:text-slate-400 mr-1">
+                  {t.games.dictationSpeedLabel}
+                </span>
+                {DICTATION_SPEEDS.map((spd) => (
+                  <button
+                    key={spd}
+                    type="button"
+                    onClick={() => {
+                      setDictRate(spd);
+                      dictRateRef.current = spd;
+                      if (dictIsPlaying) {
+                        stopSpeaking();
+                        playDictationFrom(dictChunkIdxRef.current);
+                      }
+                    }}
+                    className={`rounded-md px-2.5 py-1 font-mono tabular-nums cursor-pointer ${
+                      dictRate === spd
+                        ? 'bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                        : 'bg-white border border-slate-300 text-slate-700 dark:bg-[#131924] dark:border-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {spd.toFixed(2)}×
+                  </button>
+                ))}
+              </div>
+
+              <label className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={dictAutoNext}
+                  onChange={(e) => setDictAutoNext(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600"
+                />
+                <span>{t.games.dictationAutoNext}</span>
+              </label>
+            </div>
+
+            {/* Optional Word meaning cue during Word Dictation */}
+            {dictMode === 'words' && dictTargetWords[dictChunkIdx] && (
+              <div className="text-xs text-slate-500 dark:text-slate-400 border-t border-slate-200 pt-2.5 dark:border-slate-800">
+                {t.games.dictationHintMeaning}{' '}
+                <strong className="text-slate-800 dark:text-slate-200">
+                  {getWordMeaning(dictTargetWords[dictChunkIdx], effectivePromptLang)}
+                </strong>
+              </div>
+            )}
+          </div>
+
+          {/* Dictation Writing Area */}
+          <div className="space-y-3">
+            <textarea
+              rows={6}
+              disabled={Boolean(dictResult)}
+              value={dictInput}
+              onChange={(e) => setDictInput(e.target.value)}
+              placeholder={t.games.dictationInputPlaceholder}
+              spellCheck={false}
+              className="w-full rounded-lg border border-slate-300 bg-slate-50 px-4 py-3 text-sm sm:text-base leading-relaxed text-slate-900 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
             />
+            {dictWarn && (
+              <p className="text-xs text-rose-600 dark:text-rose-400">{dictWarn}</p>
+            )}
+
+            {!dictResult && (
+              <div className="flex flex-wrap items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={handleGradeDictation}
+                  className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 cursor-pointer"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  <span>{t.games.dictationGradeBtn}</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Dictation Diff Grade Breakdown */}
+          {dictResult && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-5 space-y-4 dark:border-slate-800 dark:bg-[#0B0F17]/70">
+              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
+                <div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {t.games.dictationGradeTitle}
+                  </p>
+                  <h3 className="mt-1 font-display text-3xl font-bold text-slate-900 dark:text-slate-50 tabular-nums">
+                    {dictResult.scorePct}% · {dictResult.gradeLetter}
+                  </h3>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setupDictationSession(dictMode, dictPassageIdx)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#131924] dark:text-slate-100 cursor-pointer"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>{t.games.playAgain}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setupDictationSession(
+                        dictMode,
+                        dictMode === 'passages' ? dictPassageIdx + 1 : 0
+                      )
+                    }
+                    className="rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 cursor-pointer"
+                  >
+                    {t.games.dictationNextPassage}
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
+                <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2">
+                  <span className="block text-slate-600 dark:text-slate-300">
+                    {t.games.dictationExactWords}
+                  </span>
+                  <strong className="font-mono text-base text-emerald-700 dark:text-emerald-300">
+                    {dictResult.exactCount}
+                  </strong>
+                </div>
+                <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2">
+                  <span className="block text-slate-600 dark:text-slate-300">
+                    {t.games.dictationWrongWords}
+                  </span>
+                  <strong className="font-mono text-base text-rose-700 dark:text-rose-300">
+                    {dictResult.wrongCount}
+                  </strong>
+                </div>
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2">
+                  <span className="block text-slate-600 dark:text-slate-300">
+                    {t.games.dictationMissingWords}
+                  </span>
+                  <strong className="font-mono text-base text-amber-700 dark:text-amber-300">
+                    {dictResult.missingCount}
+                  </strong>
+                </div>
+                <div className="rounded-lg border border-slate-300 bg-white px-3 py-2 dark:border-slate-700 dark:bg-[#131924]">
+                  <span className="block text-slate-600 dark:text-slate-300">
+                    {t.games.dictationExtraWords}
+                  </span>
+                  <strong className="font-mono text-base text-slate-800 dark:text-slate-100">
+                    {dictResult.extraCount}
+                  </strong>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {t.games.dictationDiffLegend}
+              </p>
+
+              <div className="rounded-lg border border-slate-200 bg-white p-4 leading-loose text-sm sm:text-base flex flex-wrap gap-x-2 gap-y-1.5 dark:border-slate-800 dark:bg-[#131924]">
+                {dictResult.tokens.map((tok, idx) => {
+                  if (tok.kind === 'correct') {
+                    return (
+                      <span
+                        key={idx}
+                        className="text-emerald-700 dark:text-emerald-300 font-medium"
+                      >
+                        {tok.expected}
+                      </span>
+                    );
+                  }
+                  if (tok.kind === 'wrong') {
+                    return (
+                      <span
+                        key={idx}
+                        className="inline-flex items-center gap-1 rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-700 dark:text-rose-300 font-medium"
+                      >
+                        <del className="opacity-75">{tok.actual}</del>
+                        <span>→</span>
+                        <strong className="text-emerald-700 dark:text-emerald-300">
+                          {tok.expected}
+                        </strong>
+                      </span>
+                    );
+                  }
+                  if (tok.kind === 'missing') {
+                    return (
+                      <span
+                        key={idx}
+                        className="rounded bg-amber-500/20 px-1.5 py-0.5 text-amber-800 dark:text-amber-200 font-semibold"
+                      >
+                        [{tok.expected}]
+                      </span>
+                    );
+                  }
+                  return (
+                    <span
+                      key={idx}
+                      className="rounded bg-slate-200/80 px-1.5 py-0.5 text-slate-500 line-through dark:bg-slate-800 dark:text-slate-400"
+                    >
+                      {tok.actual}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
           )}
         </div>
       )}
 
       {/* 5. MATCHING PAIRS */}
       {activeGame === 'matching_pairs' && (
-        <div className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8 space-y-5 dark:border-slate-800 dark:bg-[#131924]">
+        <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-8 space-y-5 dark:border-slate-800 dark:bg-[#131924]">
           <div>
             <h2 className="font-display text-xl font-semibold text-slate-900 dark:text-slate-50">
-              Jübüt Tapmak
+              {t.games.matchingPairsTitle}
             </h2>
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-              Çepden iňlis sözüni saýlaň, soňra sagdan onuň dogry türkmençe terjimesine basyň.
+              {t.games.matchingInstruction}
             </p>
           </div>
 
@@ -1200,7 +1811,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
                       setPickedLeftId(w.id);
                       speakEnglish(w.word, { rate: 0.95 });
                     }}
-                    className={`w-full rounded-lg border px-4 py-3 text-left transition-colors cursor-pointer ${
+                    className={`w-full rounded-lg border px-4 py-3 min-h-[44px] text-left transition-colors cursor-pointer ${
                       isMatched
                         ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 opacity-60'
                         : isPicked
@@ -1226,13 +1837,13 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
                     type="button"
                     disabled={isMatched || !pickedLeftId}
                     onClick={() => handleMatchRightPick(w)}
-                    className={`w-full rounded-lg border px-4 py-3 text-left text-sm transition-colors cursor-pointer ${
+                    className={`w-full rounded-lg border px-4 py-3 min-h-[44px] text-left text-sm transition-colors cursor-pointer ${
                       isMatched
                         ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 opacity-60'
                         : 'border-slate-200 bg-slate-50 hover:border-emerald-500/60 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-200'
                     }`}
                   >
-                    {w.turkmenTranslation}
+                    {getWordMeaning(w, effectivePromptLang)}
                   </button>
                 );
               })}
@@ -1245,10 +1856,12 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
 };
 
 const FeedbackBox: React.FC<{
+  lang: AppLanguage;
   feedback: QuestionReviewItem;
   isLast: boolean;
   onNext: () => void;
-}> = ({ feedback, isLast, onNext }) => {
+}> = ({ lang, feedback, isLast, onNext }) => {
+  const t = getT(lang);
   return (
     <div
       className={`rounded-lg border p-4 space-y-2.5 ${
@@ -1268,12 +1881,14 @@ const FeedbackBox: React.FC<{
           {feedback.isCorrect ? (
             <>
               <CheckCircle2 className="h-4 w-4" />
-              <span>Dogry!</span>
+              <span>{t.games.correct}</span>
             </>
           ) : (
             <>
               <XCircle className="h-4 w-4" />
-              <span>Ýalňyş — Dogry jogap: {feedback.correctAnswer}</span>
+              <span>
+                {t.games.wrong} — {t.games.correctAnswer}: {feedback.correctAnswer}
+              </span>
             </>
           )}
         </span>
@@ -1290,7 +1905,7 @@ const FeedbackBox: React.FC<{
           onClick={onNext}
           className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white cursor-pointer"
         >
-          {isLast ? 'Netijeleri gör (Enter)' : 'Indiki sorag → (Enter)'}
+          {isLast ? t.games.seeResultsEnter : t.games.nextQuestionEnter}
         </button>
       </div>
     </div>

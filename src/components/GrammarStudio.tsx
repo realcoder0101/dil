@@ -24,7 +24,9 @@ import {
   DIFFICULTY_META,
   gradeChallengeTestOffline,
 } from '../data/starterChallengeTests';
+import { getT } from '../i18n/translations';
 import {
+  AppLanguage,
   GRAMMAR_DIFFICULTIES,
   GrammarChallengeAttempt,
   GrammarChallengeTest,
@@ -36,6 +38,7 @@ import {
 import { speakEnglish } from '../utils/speech';
 
 interface GrammarStudioProps {
+  lang: AppLanguage;
   words: VocabWord[];
   grammarProgress: GrammarProgressData;
   challengeTests: GrammarChallengeTest[];
@@ -51,9 +54,17 @@ interface GrammarStudioProps {
   onAddGrammarQuestions: (qs: GrammarQuestion[]) => void;
   onAddChallengeTest: (test: GrammarChallengeTest) => void;
   onRecordChallengeAttempt: (attempt: GrammarChallengeAttempt) => void;
+  onRecordTopicStat: (
+    topicKey: string,
+    topicName: string,
+    category: 'vocab' | 'grammar' | 'dictation',
+    correct: number,
+    total: number
+  ) => void;
 }
 
 export const GrammarStudio: React.FC<GrammarStudioProps> = ({
+  lang,
   words,
   grammarProgress,
   challengeTests,
@@ -64,7 +75,9 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
   onAddGrammarQuestions,
   onAddChallengeTest,
   onRecordChallengeAttempt,
+  onRecordTopicStat,
 }) => {
+  const t = getT(lang);
   const [subTab, setSubTab] = useState<'units' | 'challenges' | 'exams'>('units');
   const [levelFilter, setLevelFilter] = useState<'ALL' | 'A1' | 'A2' | 'B1'>('ALL');
   const [selectedUnitId, setSelectedUnitId] = useState<string>(GRAMMAR_UNITS[0].id);
@@ -163,10 +176,11 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
           count: 4,
           unitTopic: `${activeUnit.unitRange}: ${activeUnit.titleEn}`,
           level: activeUnit.level,
+          uiLang: lang,
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Sorag döredip bolmady.');
+      if (!res.ok) throw new Error(data.error || 'Failed to generate questions.');
       const rawItems = Array.isArray(data.questions) ? data.questions : [];
       if (rawItems.length) {
         const mappedQuiz: GrammarQuizItem[] = rawItems.map(
@@ -193,11 +207,11 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
           })
         );
         onAddGrammarQuestions(savedForGames);
-        setUnitNotice(`${mappedQuiz.length} sany täze gönükme goşuldy!`);
+        setUnitNotice(`+${mappedQuiz.length}`);
       }
     } catch (err) {
       setUnitNotice(
-        err instanceof Error ? err.message : 'Soraglar döredilende säwlik boldy.'
+        err instanceof Error ? err.message : 'Error generating questions.'
       );
     } finally {
       setIsGeneratingUnitQs(false);
@@ -229,6 +243,13 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
       }
     }
     onRecordLevelExam(activeExam.id, score, activeExam.questions.length, weakUnits);
+    onRecordTopicStat(
+      `exam-${activeExam.id}`,
+      activeExam.title,
+      'grammar',
+      score,
+      activeExam.questions.length
+    );
     setExamFinished(true);
   };
 
@@ -330,11 +351,12 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
           difficulty: challengeDifficulty,
           nextTestNumber,
           seenPrompts,
+          uiLang: lang,
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Täze synag döredip bolmady.');
-      if (!data.test) throw new Error('Synag maglumaty boş geldi.');
+      if (!res.ok) throw new Error(data.error || 'Failed to generate test.');
+      if (!data.test) throw new Error('Empty test payload.');
 
       const createdTest: GrammarChallengeTest = data.test;
       onAddChallengeTest(createdTest);
@@ -343,12 +365,12 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
       setActiveAttemptResult(null);
       setChallengeNotice({
         type: 'info',
-        text: `${createdTest.title} üstünlikli döredildi (${createdTest.totalPoints} bal). Öňki synaglardan hiç bir sorag gaýtalanmady!`,
+        text: `${createdTest.title} (${createdTest.totalPoints} pts)`,
       });
     } catch (err) {
       setChallengeNotice({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Synag döredilende säwlik boldy.',
+        text: err instanceof Error ? err.message : 'Error generating test.',
       });
     } finally {
       setIsGeneratingChallenge(false);
@@ -372,10 +394,11 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
               unitRange: activeChallengeTest.unitRange,
               sections: activeChallengeTest.sections,
               userAnswers: challengeAnswers,
+              uiLang: lang,
             }),
           });
           const data = await res.json();
-          if (!res.ok) throw new Error(data.error || 'Barlag başartmady.');
+          if (!res.ok) throw new Error(data.error || 'Grading failed.');
           const metrics = calculateToeflMetrics(
             activeChallengeTest.difficulty,
             Number(data.scorePoints) || 0,
@@ -407,6 +430,13 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
       }
 
       onRecordChallengeAttempt(attempt);
+      onRecordTopicStat(
+        `unit-${activeChallengeTest.unitId}`,
+        `${challengeUnit.unitRange}: ${challengeUnit.titleEn}`,
+        'grammar',
+        attempt.scorePoints,
+        Math.max(1, attempt.maxPoints)
+      );
       setActiveAttemptResult(attempt);
     } finally {
       setIsGradingChallenge(false);
@@ -419,10 +449,10 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
-            Grammatika we Dereje Anyklaýjy
+            {t.grammar.title}
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Raymond Murphy «Essential Grammar in Use (4th Ed.)» kitaby esasynda bölümler we A1 → A2 → B1 → B2 geçiş synaglary.
+            {t.grammar.subtitle}
           </p>
         </div>
 
@@ -436,7 +466,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
             }`}
           >
-            Kitap Bölümleri (Units 1–115)
+            {t.grammar.unitsTab}
           </button>
           <button
             type="button"
@@ -447,7 +477,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
             }`}
           >
-            Dereje Testleri (Beginner → Advanced)
+            {t.grammar.challengesTab}
           </button>
           <button
             type="button"
@@ -458,7 +488,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
             }`}
           >
-            Dereje Synaglary (A1 → A2 → B2)
+            {t.grammar.examsTab}
           </button>
         </div>
       </div>
@@ -470,13 +500,13 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
             <Award className="h-6 w-6 text-emerald-500 shrink-0" />
             <div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Tassyklanan derejäňiz · TOEFL maksat: 5.0+ / 6.0
+                {t.grammar.verifiedLevelPrefix}
               </p>
               <p className="font-display text-xl font-bold text-slate-900 dark:text-slate-50 tabular-nums">
                 CEFR {grammarProgress.estimatedLevel}
                 {toeflSummary.bestBand > 0 && (
                   <span className="ml-2 text-sm font-mono text-emerald-600 dark:text-emerald-400">
-                    · Iň ýokary TOEFL: {toeflSummary.bestBand.toFixed(1)}
+                    · {t.grammar.highestToeflPrefix} {toeflSummary.bestBand.toFixed(1)}
                   </span>
                 )}
               </p>
@@ -485,24 +515,21 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
 
           <div className="flex flex-wrap items-center gap-6 text-xs text-slate-600 dark:text-slate-300 tabular-nums">
             <div>
-              <span className="text-slate-500 dark:text-slate-400">A1 bölümler: </span>
+              <span className="text-slate-500 dark:text-slate-400">A1: </span>
               <strong className="font-mono">{readiness.doneA1}/{readiness.unitsA1Count}</strong>
               <span className="mx-1.5">·</span>
-              <span className="text-slate-500 dark:text-slate-400">A1 sözler: </span>
               <strong className="font-mono">{readiness.knownA1}/{readiness.totalA1}</strong>
             </div>
             <div>
-              <span className="text-slate-500 dark:text-slate-400">A2 bölümler: </span>
+              <span className="text-slate-500 dark:text-slate-400">A2: </span>
               <strong className="font-mono">{readiness.doneA2}/{readiness.unitsA2Count}</strong>
               <span className="mx-1.5">·</span>
-              <span className="text-slate-500 dark:text-slate-400">A2 sözler: </span>
               <strong className="font-mono">{readiness.knownA2}/{readiness.totalA2}</strong>
             </div>
             <div>
-              <span className="text-slate-500 dark:text-slate-400">B1 bölümler: </span>
+              <span className="text-slate-500 dark:text-slate-400">B1: </span>
               <strong className="font-mono">{readiness.doneB1}/{readiness.unitsB1Count}</strong>
               <span className="mx-1.5">·</span>
-              <span className="text-slate-500 dark:text-slate-400">B1 sözler: </span>
               <strong className="font-mono">{readiness.knownB1}/{readiness.totalB1}</strong>
             </div>
           </div>
@@ -515,7 +542,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
               <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
               <div>
                 <p className="font-semibold">
-                  Bildiriş (Täzeden geçmeli): TOEFL 5.0+ maksadyňyz üçin {toeflSummary.pendingRetakes.length} sany synagy täzeden tabşyrmaly!
+                  {t.grammar.retakeWarningTitle} ({toeflSummary.pendingRetakes.length})
                 </p>
                 <p className="text-xs opacity-90 mt-0.5">
                   {toeflSummary.pendingRetakes
@@ -532,16 +559,14 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
               }}
               className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 cursor-pointer shrink-0"
             >
-              Täzeden tabşyr →
+              {t.grammar.retakeBtn}
             </button>
           </div>
         ) : challengeAttempts.length > 0 ? (
           <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
             <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" />
             <span>
-              {toeflSummary.bestBand >= 5.0
-                ? `TOEFL 5.0+ bildiriş: Iň ýokary derejeňiz ${toeflSummary.bestBand.toFixed(1)} / 6.0 — ähli synaglaryňyz geçdi, täzeden geçmek hökman däl!`
-                : 'TOEFL 5.0+ bildiriş: Häzirki tabşyran synaglaryňyzdan geçdiňiz (täzeden geçmek hökman däl). Indiki has kyn derejä (Upper-Intermediate / Advanced) geçip bilersiňiz!'}
+              {t.grammar.passedNoticeTitle} ({toeflSummary.bestBand.toFixed(1)} / 6.0)
             </span>
           </div>
         ) : null}
@@ -565,13 +590,13 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                         : 'text-slate-600 dark:text-slate-400'
                     }`}
                   >
-                    {lvl === 'ALL' ? 'Ählisi' : lvl}
+                    {lvl === 'ALL' ? t.grammar.allLevels : lvl}
                   </button>
                 ))}
               </div>
             </div>
 
-            <div className="max-h-[600px] divide-y divide-slate-200 overflow-y-auto dark:divide-slate-800/80">
+            <div className="max-h-[260px] lg:max-h-[600px] divide-y divide-slate-200 overflow-y-auto dark:divide-slate-800/80">
               {filteredUnits.map((unit) => {
                 const selected = activeUnit.id === unit.id;
                 const done = grammarProgress.completedUnits.includes(unit.id);
@@ -610,7 +635,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
           </div>
 
           {/* Right Unit Lesson & Practice */}
-          <div className="lg:col-span-8 rounded-xl border border-slate-200 bg-white p-6 space-y-6 dark:border-slate-800 dark:bg-[#131924]">
+          <div className="lg:col-span-8 rounded-xl border border-slate-200 bg-white p-4 sm:p-6 space-y-6 dark:border-slate-800 dark:bg-[#131924]">
             <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
               <div>
                 <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
@@ -634,7 +659,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                 }`}
               >
                 <CheckCircle2 className="h-4 w-4" />
-                <span>{isUnitCompleted ? 'Öwrenildi (Bellenen)' : 'Öwrendim diýip belle'}</span>
+                <span>{isUnitCompleted ? t.grammar.learnedBadge : t.grammar.markLearned}</span>
               </button>
             </div>
 
@@ -645,7 +670,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
             {/* Formula */}
             <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 dark:border-slate-800 dark:bg-[#0B0F17]">
               <span className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                Esasy gurluş (Formula)
+                {t.grammar.formulaLabel}
               </span>
               <p className="mt-1 font-mono text-sm font-semibold text-sky-700 dark:text-sky-300">
                 {activeUnit.formula}
@@ -655,7 +680,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
             {/* Key Rules */}
             <div>
               <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-2">
-                Esasy kadalar
+                {t.grammar.rulesLabel}
               </h3>
               <ul className="space-y-1.5 list-disc pl-5 text-sm text-slate-700 dark:text-slate-300">
                 {activeUnit.rulesTk.map((rule, idx) => (
@@ -667,7 +692,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
             {/* Examples with Speech */}
             <div className="border-t border-slate-200 pt-4 dark:border-slate-800">
               <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-3">
-                Mysal sözlemler
+                {t.grammar.examplesLabel}
               </h3>
               <div className="space-y-2.5">
                 {activeUnit.examples.map((ex, idx) => (
@@ -686,7 +711,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                     <button
                       type="button"
                       onClick={() => speakEnglish(ex.en, { rate: 0.9 })}
-                      aria-label="Mysaly diňle"
+                      aria-label={t.vocab.listen}
                       className="rounded-md p-1.5 text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 cursor-pointer"
                     >
                       <Volume2 className="h-4 w-4" />
@@ -700,7 +725,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
             <div className="border-t border-slate-200 pt-5 space-y-4 dark:border-slate-800">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Bölüm boýunça gönükmeler ({combinedUnitPractice.length} sany)
+                  {t.grammar.exercisesHeading} ({combinedUnitPractice.length})
                 </h3>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
@@ -708,7 +733,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                     onClick={() => handleOpenChallengesForUnit(activeUnit.id)}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-700 hover:bg-sky-500/20 dark:text-sky-300 cursor-pointer"
                   >
-                    <span>Beginner → Advanced synaglar</span>
+                    <span>{t.grammar.goToChallengesBtn}</span>
                     <ArrowRight className="h-3.5 w-3.5" />
                   </button>
                   {isOnline && (
@@ -723,7 +748,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                       ) : (
                         <Sparkles className="h-3.5 w-3.5" />
                       )}
-                      <span>Goşmaça sorag döret</span>
+                      <span>{t.grammar.generateExtraBtn}</span>
                     </button>
                   )}
                 </div>
@@ -742,6 +767,20 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                     q.expectedAnswers.some(
                       (exp) => exp.trim().toLowerCase() === userVal.trim().toLowerCase()
                     );
+                  const checkUnitExercise = (valOverride?: string) => {
+                    const finalVal = valOverride !== undefined ? valOverride : userVal;
+                    const ok = q.expectedAnswers.some(
+                      (exp) => exp.trim().toLowerCase() === finalVal.trim().toLowerCase()
+                    );
+                    setUnitChecked((p) => ({ ...p, [q.id]: true }));
+                    onRecordTopicStat(
+                      `unit-${activeUnit.id}`,
+                      `${activeUnit.unitRange}: ${activeUnit.titleEn}`,
+                      'grammar',
+                      ok ? 1 : 0,
+                      1
+                    );
+                  };
                   return (
                     <div
                       key={q.id}
@@ -750,7 +789,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <p className="text-xs text-slate-500 dark:text-slate-400">
-                            Gönükme {idx + 1} · {q.unitRef}
+                            #{idx + 1} · {q.unitRef}
                           </p>
                           <p className="mt-0.5 text-sm font-medium text-slate-800 dark:text-slate-200">
                             {q.promptTk}
@@ -786,7 +825,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                                 type="button"
                                 onClick={() => {
                                   setUnitAnswers((p) => ({ ...p, [q.id]: opt }));
-                                  setUnitChecked((p) => ({ ...p, [q.id]: true }));
+                                  checkUnitExercise(opt);
                                 }}
                                 className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${cls}`}
                               >
@@ -805,20 +844,18 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                             }
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' && userVal.trim()) {
-                                setUnitChecked((p) => ({ ...p, [q.id]: true }));
+                                checkUnitExercise();
                               }
                             }}
-                            placeholder="Jogaby ýazyň..."
-                            className="flex-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-sm dark:border-slate-700 dark:bg-[#0B0F17]"
+                            placeholder={t.grammar.answerPlaceholder}
+                            className="flex-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-base sm:text-sm dark:border-slate-700 dark:bg-[#0B0F17]"
                           />
                           <button
                             type="button"
-                            onClick={() =>
-                              setUnitChecked((p) => ({ ...p, [q.id]: true }))
-                            }
+                            onClick={() => checkUnitExercise()}
                             className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white dark:bg-emerald-500 dark:text-slate-950 cursor-pointer"
                           >
-                            Barla
+                            {t.grammar.checkBtn}
                           </button>
                         </div>
                       )}
@@ -833,8 +870,8 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                         >
                           <p className="font-semibold">
                             {isOk
-                              ? 'Dogry!'
-                              : `Ýalňyş — Dogry jogap: ${q.expectedAnswers[0]}`}
+                              ? t.grammar.correctLabel
+                              : `${t.grammar.wrongLabel} ${q.expectedAnswers[0]}`}
                           </p>
                           <p className="text-slate-700 dark:text-slate-300">
                             {q.explanationTk}
@@ -861,7 +898,11 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                   htmlFor="challenge-unit-select"
                   className="block text-xs font-semibold text-slate-500 dark:text-slate-400"
                 >
-                  Kitap bölümini saýlaň (Essential Grammar in Use)
+                  {lang === 'ru'
+                    ? 'Выберите раздел книги (Essential Grammar in Use)'
+                    : lang === 'en'
+                    ? 'Select book unit (Essential Grammar in Use)'
+                    : 'Kitap bölümini saýlaň (Essential Grammar in Use)'}
                 </label>
                 <select
                   id="challenge-unit-select"
@@ -885,10 +926,14 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
               <div className="lg:col-span-7 flex flex-wrap items-center justify-between gap-3">
                 <div className="text-xs text-slate-500 dark:text-slate-400">
                   <span className="font-semibold text-slate-700 dark:text-slate-200">
-                    {challengeUnit.titleTk}
+                    {lang === 'en' ? challengeUnit.titleEn : challengeUnit.titleTk}
                   </span>
                   <p className="mt-0.5">
-                    Bu bölüm üçin 6 derejeli köp bölümli (A–F) synaglar — her döredilen täze wariant öňkülerden gaýtalanmaýar.
+                    {lang === 'ru'
+                      ? '6 уровней сложности (A–F) для этого раздела — новые сгенерированные тесты не повторяются.'
+                      : lang === 'en'
+                      ? '6 difficulty levels with sections A–F — every generated variant contains fresh non-repeating questions.'
+                      : 'Bu bölüm üçin 6 derejeli köp bölümli (A–F) synaglar — her döredilen täze wariant öňkülerden gaýtalanmaýar.'}
                   </p>
                 </div>
 
@@ -904,7 +949,13 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                     ) : (
                       <Plus className="h-4 w-4" />
                     )}
-                    <span>Täze gaýtalanmaýan synag döret (Online)</span>
+                    <span>
+                      {lang === 'ru'
+                        ? 'Создать новый тест (Онлайн)'
+                        : lang === 'en'
+                        ? 'Generate Fresh Test (Online)'
+                        : 'Täze gaýtalanmaýan synag döret (Online)'}
+                    </span>
                   </button>
                 )}
               </div>
@@ -946,7 +997,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                         {meta.cefr}
                       </span>
                       <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                        {testsCount} synag
+                        {testsCount}
                       </span>
                     </div>
                     <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
@@ -961,11 +1012,13 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                         }`}
                       >
                         {latestAttempt.percentage}% ·{' '}
-                        {latestAttempt.needsRetake ? 'Täzeden geçmeli' : 'Geçdi'}
+                        {latestAttempt.needsRetake
+                          ? t.stats.retakeLabel
+                          : t.stats.passedLabel}
                       </p>
                     ) : (
                       <p className="text-[11px] text-slate-400 dark:text-slate-500">
-                        Tabşyrylmady
+                        {t.stats.notTakenLabel}
                       </p>
                     )}
                   </button>
@@ -977,19 +1030,19 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
             {matchingChallenges.length > 0 && (
               <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-200 dark:border-slate-800">
                 <span className="text-xs font-medium text-slate-500 dark:text-slate-400 mr-1">
-                  Elýeterli synaglar:
+                  {lang === 'ru' ? 'Доступные тесты:' : lang === 'en' ? 'Available tests:' : 'Elýeterli synaglar:'}
                 </span>
-                {matchingChallenges.map((t) => {
-                  const isSel = activeChallengeTest?.id === t.id;
+                {matchingChallenges.map((testItem) => {
+                  const isSel = activeChallengeTest?.id === testItem.id;
                   const att = challengeAttempts
-                    .filter((a) => a.testId === t.id)
+                    .filter((a) => a.testId === testItem.id)
                     .sort((a, b) => b.timestamp - a.timestamp)[0];
                   return (
                     <button
-                      key={t.id}
+                      key={testItem.id}
                       type="button"
                       onClick={() => {
-                        setSelectedChallengeId(t.id);
+                        setSelectedChallengeId(testItem.id);
                         setChallengeAnswers({});
                         setActiveAttemptResult(null);
                       }}
@@ -999,9 +1052,9 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                           : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200'
                       }`}
                     >
-                      <span>Test №{t.testNumber}</span>
+                      <span>Test №{testItem.testNumber}</span>
                       <span className="font-mono text-[11px] opacity-80">
-                        ({t.totalPoints} bal)
+                        ({testItem.totalPoints} pts)
                       </span>
                       {att && (
                         <span
@@ -1039,11 +1092,19 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
           {!activeChallengeTest ? (
             <div className="rounded-xl border border-slate-200 bg-white p-8 text-center space-y-4 dark:border-slate-800 dark:bg-[#131924]">
               <p className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                «{challengeUnit.unitRange} · {challengeDifficulty}» üçin heniz taýýar synag ýok.
+                {challengeUnit.unitRange} · {challengeDifficulty}
               </p>
               <p className="text-sm text-slate-600 dark:text-slate-400 max-w-xl mx-auto">
                 {isOnline
-                  ? 'Aşakdaky düwmä basyp AI arkaly täze 6 bölümli (A–F) TOEFL taýýarlyk synagyny şobada döredip bilersiňiz.'
+                  ? lang === 'ru'
+                    ? 'Нажмите кнопку ниже, чтобы сгенерировать новый тест формата A–F для подготовки к TOEFL.'
+                    : lang === 'en'
+                    ? 'Click below to generate a fresh A–F TOEFL challenge test for this unit and level.'
+                    : 'Aşakdaky düwmä basyp AI arkaly täze 6 bölümli (A–F) TOEFL taýýarlyk synagyny şobada döredip bilersiňiz.'
+                  : lang === 'ru'
+                  ? 'Вы в офлайн-режиме. Откройте один из встроенных тестов ниже или перенесите через JSON.'
+                  : lang === 'en'
+                  ? 'You are offline. Open one of the built-in tests below or import via JSON Sync.'
                   : 'Häzir offline rejimdesiz. Online kompýuterde bu bölüm üçin synag döredip JSON arkaly geçirip bilersiňiz ýa-da aşakdaky taýýar synaglaryň birini açyp bilersiňiz.'}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
@@ -1059,7 +1120,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                     ) : (
                       <Sparkles className="h-4 w-4" />
                     )}
-                    <span>{challengeDifficulty} Test №1 döret</span>
+                    <span>{challengeDifficulty} Test №1</span>
                   </button>
                 )}
                 <button
@@ -1067,21 +1128,21 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                   onClick={() => handleOpenChallengesForUnit('u-1-2', 'Advanced')}
                   className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 cursor-pointer"
                 >
-                  Units 1–2 Advanced (42 bal) aç
+                  Units 1–2 Advanced (42 pts)
                 </button>
                 <button
                   type="button"
                   onClick={() => handleOpenChallengesForUnit('u-1-2', 'Beginner')}
                   className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 cursor-pointer"
                 >
-                  Units 1–2 Beginner aç
+                  Units 1–2 Beginner
                 </button>
                 <button
                   type="button"
                   onClick={() => handleOpenChallengesForUnit('u-15-20', 'Intermediate')}
                   className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 cursor-pointer"
                 >
-                  Units 15–20 Intermediate aç
+                  Units 15–20 Intermediate
                 </button>
               </div>
             </div>
@@ -1091,10 +1152,10 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
               <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-5 dark:border-slate-800">
                 <div>
                   <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                    {activeAttemptResult.unitRange} · {activeAttemptResult.difficulty} · Synag Netijesi
+                    {activeAttemptResult.unitRange} · {activeAttemptResult.difficulty} · {t.games.resultLabel}
                   </p>
                   <h2 className="mt-1 font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-50 tabular-nums">
-                    {activeAttemptResult.scorePoints} / {activeAttemptResult.maxPoints} bal (
+                    {activeAttemptResult.scorePoints} / {activeAttemptResult.maxPoints} (
                     {activeAttemptResult.percentage}%) · TOEFL Band:{' '}
                     <span className="text-emerald-600 dark:text-emerald-400">
                       {activeAttemptResult.toeflBand.toFixed(1)} / 6.0
@@ -1112,7 +1173,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 cursor-pointer"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
-                    <span>Şu synagy täzeden tabşyr</span>
+                    <span>{t.grammar.retakeBtn.replace(' →', '')}</span>
                   </button>
                   {isOnline && (
                     <button
@@ -1122,7 +1183,9 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                       className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 cursor-pointer"
                     >
                       <Sparkles className="h-3.5 w-3.5" />
-                      <span>Täze gaýtalanmaýan wariant döret</span>
+                      <span>
+                        {lang === 'ru' ? 'Новый вариант' : lang === 'en' ? 'New Variant' : 'Täze gaýtalanmaýan wariant döret'}
+                      </span>
                     </button>
                   )}
                 </div>
@@ -1243,7 +1306,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
             </div>
           ) : (
             /* ACTIVE MULTI-SECTION CHALLENGE TEST PAPER */
-            <div className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8 space-y-6 dark:border-slate-800 dark:bg-[#131924]">
+            <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-8 space-y-6 dark:border-slate-800 dark:bg-[#131924]">
               <div className="border-b border-slate-200 pb-5 space-y-3 dark:border-slate-800">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-mono text-xs font-semibold text-sky-700 dark:text-sky-300">
@@ -1321,8 +1384,8 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                                 [item.id]: e.target.value,
                               }))
                             }
-                            placeholder="Jogabyňyzy şu ýere ýazyň..."
-                            className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-700 dark:bg-[#131924] dark:text-slate-100"
+                            placeholder={t.grammar.answerPlaceholder}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-700 dark:bg-[#131924] dark:text-slate-100"
                           />
                         </div>
                       ))}
@@ -1347,7 +1410,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                 return (
                   <div className="flex flex-wrap items-center justify-between gap-4 border-t border-slate-200 pt-5 dark:border-slate-800">
                     <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                      Jogaplanan soraglar: {answeredItems} / {totalItems}
+                      {answeredItems} / {totalItems}
                     </span>
 
                     <button
@@ -1359,10 +1422,16 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                       {isGradingChallenge ? (
                         <>
                           <Loader2 className="h-4 w-4 animate-spin" />
-                          <span>Barlanýar...</span>
+                          <span>{t.games.checkingBtn}</span>
                         </>
                       ) : (
-                        <span>Jogaplary barla we TOEFL bahasyny gör</span>
+                        <span>
+                          {lang === 'ru'
+                            ? 'Проверить ответы и балл TOEFL'
+                            : lang === 'en'
+                            ? 'Grade Answers & Show TOEFL Score'
+                            : 'Jogaplary barla we TOEFL bahasyny gör'}
+                        </span>
                       )}
                     </button>
                   </div>
@@ -1374,7 +1443,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
           {/* Per-Difficulty Statistics Strip */}
           <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#131924]">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-3">
-              Derejeler boýunça gysgaça statistika (Ähli bölümler)
+              {t.stats.grammarToeflTitle}
             </h3>
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
               {toeflSummary.byDifficulty.map((row) => (
@@ -1387,8 +1456,8 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                   </p>
                   <p className="mt-1 font-mono text-xs text-slate-600 dark:text-slate-300 tabular-nums">
                     {row.count > 0
-                      ? `Ortaça: ${row.avgPct}% · Iň gowy: ${row.bestPct}%`
-                      : 'Tabşyrylmady'}
+                      ? `${row.avgPct}% · max ${row.bestPct}%`
+                      : t.stats.notTakenLabel}
                   </p>
                   {row.bestBand > 0 && (
                     <p className="mt-0.5 font-mono text-[11px] text-emerald-600 dark:text-emerald-400 tabular-nums">
@@ -1418,7 +1487,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                       <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                         <span>{spec.targetBadge}</span>
                         <span className="font-mono tabular-nums">
-                          Geçiş çägi: {spec.passScorePct}%
+                          {spec.passScorePct}%
                         </span>
                       </div>
                       <h2 className="mt-1.5 font-display text-xl font-bold text-slate-900 dark:text-slate-50">
@@ -1437,13 +1506,13 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                                 : 'text-amber-600 dark:text-amber-400'
                             }`}
                           >
-                            Soňky synag: {prev.score}/{prev.total} (
+                            {prev.score}/{prev.total} (
                             {Math.round((prev.score / Math.max(1, prev.total)) * 100)}%) —{' '}
-                            {prev.passed ? 'Üstünlikli geçdi' : 'Gaýtalamaly'}
+                            {prev.passed ? t.stats.passedLabel : t.stats.retakeLabel}
                           </p>
                           {prev.weakUnits.length > 0 && (
                             <p className="mt-1 text-slate-500 dark:text-slate-400">
-                              Kitapdan gaýtalamaly bölümler: {prev.weakUnits.join(', ')}
+                              {prev.weakUnits.join(', ')}
                             </p>
                           )}
                         </div>
@@ -1455,7 +1524,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                       onClick={() => startExam(spec)}
                       className="w-full rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400 cursor-pointer"
                     >
-                      {prev ? 'Synagy täzeden tabşyr' : 'Synaga başla'}
+                      {prev ? t.grammar.retakeBtn.replace(' →', '') : t.games.startBtn.replace(' →', '')}
                     </button>
                   </div>
                 );
@@ -1483,7 +1552,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                     <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-5 dark:border-slate-800">
                       <div>
                         <p className="text-xs text-slate-500 dark:text-slate-400">
-                          {activeExam.title} · Netije
+                          {activeExam.title} · {t.games.resultLabel}
                         </p>
                         <h2 className="mt-1 font-display text-3xl font-bold text-slate-900 dark:text-slate-50 tabular-nums">
                           {score} / {activeExam.questions.length} ({pct}%) —{' '}
@@ -1494,7 +1563,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                                 : 'text-amber-600 dark:text-amber-400'
                             }
                           >
-                            {passed ? 'Dereje tassyklandy!' : 'Indiki synag üçin taýýarlyk gerek'}
+                            {passed ? t.stats.passedLabel : t.stats.retakeLabel}
                           </span>
                         </h2>
                       </div>
@@ -1506,24 +1575,21 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                           className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white dark:bg-emerald-500 dark:text-slate-950 cursor-pointer"
                         >
                           <RotateCcw className="h-3.5 w-3.5" />
-                          <span>Täzeden tabşyr</span>
+                          <span>{t.grammar.retakeBtn.replace(' →', '')}</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => setActiveExam(null)}
                           className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-200 cursor-pointer"
                         >
-                          Synaglara gaýt
+                          {t.topbar.close}
                         </button>
                       </div>
                     </div>
 
                     {weak.length > 0 && (
                       <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-900 dark:text-amber-100">
-                        <p className="font-semibold">
-                          «Essential Grammar in Use» kitabyndan gaýtalamaly bölümleriňiz:
-                        </p>
-                        <p className="mt-1 font-mono text-xs">{weak.join(' · ')}</p>
+                        <p className="font-mono text-xs">{weak.join(' · ')}</p>
                       </div>
                     )}
 
@@ -1536,7 +1602,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                           <div className="flex items-start justify-between gap-2">
                             <div>
                               <p className="text-xs text-slate-500 dark:text-slate-400">
-                                Sorag {idx + 1} · {q.unitRef}
+                                {t.games.questionCounter} {idx + 1} · {q.unitRef}
                               </p>
                               <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
                                 {q.englishTemplate}
@@ -1549,7 +1615,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                             )}
                           </div>
                           <p className="text-xs text-slate-600 dark:text-slate-400">
-                            Siziň jogabyňyz: <strong>{picked}</strong> · Dogry jogap:{' '}
+                            {t.games.yourAnswer}: <strong>{picked}</strong> · {t.games.correctAnswer}:{' '}
                             <strong className="text-emerald-600 dark:text-emerald-400">
                               {q.expectedAnswers[0]}
                             </strong>
@@ -1573,7 +1639,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                     {activeExam.title}
                   </p>
                   <p className="font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300 mt-0.5">
-                    Sorag {examIdx + 1} / {activeExam.questions.length}
+                    {t.games.questionCounter} {examIdx + 1} / {activeExam.questions.length}
                   </p>
                 </div>
                 <button
@@ -1581,7 +1647,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                   onClick={() => setActiveExam(null)}
                   className="text-xs text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 cursor-pointer"
                 >
-                  Çyk
+                  {t.topbar.close}
                 </button>
               </div>
 
@@ -1593,7 +1659,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                   <div className="space-y-5">
                     <div>
                       <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                        Kitap salgysy: {q.unitRef}
+                        {q.unitRef}
                       </p>
                       <h2 className="mt-1 text-base font-medium text-slate-700 dark:text-slate-300">
                         {q.promptTk}
@@ -1630,7 +1696,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                         onClick={() => setExamIdx((i) => Math.max(0, i - 1))}
                         className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 cursor-pointer"
                       >
-                        ← Öňki
+                        ←
                       </button>
 
                       {!isLast ? (
@@ -1640,7 +1706,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                           onClick={() => setExamIdx((i) => i + 1)}
                           className="rounded-lg bg-emerald-600 px-5 py-2 text-xs font-semibold text-white disabled:opacity-40 dark:bg-emerald-500 dark:text-slate-950 cursor-pointer"
                         >
-                          Indiki sorag →
+                          →
                         </button>
                       ) : (
                         <button
@@ -1649,7 +1715,7 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                           onClick={handleFinishExam}
                           className="rounded-lg bg-emerald-600 px-5 py-2 text-xs font-semibold text-white disabled:opacity-40 dark:bg-emerald-500 dark:text-slate-950 cursor-pointer"
                         >
-                          Synagy tamamla
+                          {t.games.seeResultsEnter.replace(' (Enter)', '')}
                         </button>
                       )}
                     </div>

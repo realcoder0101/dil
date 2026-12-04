@@ -26,11 +26,31 @@ function getAiClient(): GoogleGenAI {
   });
 }
 
-const TURKMEN_LINGUIST_INSTRUCTION = `Sen örän takyk we tejribeli Iňlis–Türkmen dilçisi hem-de terjimeçisi.
+type UiLang = 'tk' | 'ru' | 'en';
+
+function normalizeUiLang(val: unknown): UiLang {
+  return val === 'ru' || val === 'en' ? val : 'tk';
+}
+
+function getLinguistInstruction(uiLang: UiLang = 'tk'): string {
+  if (uiLang === 'ru') {
+    return `Ты высокоточный и опытный преподаватель-лингвист английского языка (Русский / Туркменский / Английский).
+Пиши все русские переводы и объяснения грамотным литературным русским языком, а туркменские переводы — чистым литературным туркменским (ä, ö, ü, ý, ž, ň, ş, ç).
+Точно определяй уровни CEFR (A1, A2, B1, B2, C1, C2).`;
+  }
+  if (uiLang === 'en') {
+    return `You are a highly accurate, experienced English linguist and TOEFL/CEFR educator.
+Provide clear, concise English definitions and explanations (and accurate Turkmen/Russian translations when requested in schema fields).
+Assign CEFR levels (A1, A2, B1, B2, C1, C2) strictly according to international standards.`;
+  }
+  return `Sen örän takyk we tejribeli Iňlis–Türkmen dilçisi hem-de terjimeçisi.
 Ähli türkmençe terjimeleri we düşündirişleri arassa, edebi we takyk Türkmen dilinde ýaz (türkmen elipbiýiniň harplaryny dogry ulan: ä, ö, ü, ý, ž, ň, ş, ç).
 Türkçe (ğ, ı, ş) ýa-da özbekçe (o', g') sözleri ýa-da garyşyk aňlatmalary ulanma; diňe hakyky türkmençe sözleri we grammatik gurluşlary ber.
 Eger iňlis sözüniň birnäçe esasy manysy bar bolsa, iň takyk we köp ulanylýan manylaryny ber.
 CEFR derejelerini (A1, A2, B1, B2, C1, C2) halkara iňlis dili standartlaryna görä dogry kesgitle.`;
+}
+
+const TURKMEN_LINGUIST_INSTRUCTION = getLinguistInstruction('tk');
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -134,18 +154,19 @@ async function generateWithRetry(
 async function fillMissingGlossaryTokensBatch(
   ai: GoogleGenAI,
   batch: string[],
-  contextSnippet: string
+  contextSnippet: string,
+  uiLang: UiLang = 'tk'
 ) {
   if (batch.length === 0) return [];
-  const prompt = `Aşakdaky iňlis sözleriniň HER BIRI üçin (hiç birini sypdyrman, jemi ${batch.length} söz) takyk türkmençe terjime ber.
-ÖRÄN MÖHÜM DÜZGÜN: "word" meýdanyna sanawda berlen sözi ÜÝTGETMEZDEN edil özi ýaly (kiçi harpda) ýaz; sözüň asyl lugat görnüşini bolsa "lemma" meýdanyna ýaz.
-Her söz üçin: word, lemma, partOfSpeech, level (A1, A2, B1, B2, C1 ýa-da C2), tk (türkmençe terjime), transcription (IPA), phoneticGuide (türkmençe okalyşy).
-Kontekst: "${contextSnippet.slice(0, 1000)}"
-SÖZLER SANAWY: ${JSON.stringify(batch)}`;
+  const prompt = `For EACH of the following English words (do not skip any, total ${batch.length} words), provide accurate translations and pronunciation.
+CRITICAL RULE: Put the exact word from the list (lowercase) in "word", and its dictionary base form in "lemma".
+Provide: word, lemma, partOfSpeech, level (A1..C2), tk (accurate Turkmen translation), ru (accurate Russian translation), en (concise English definition), transcription (IPA), phoneticGuide (readable pronunciation guide).
+Context: "${contextSnippet.slice(0, 1000)}"
+WORDS LIST: ${JSON.stringify(batch)}`;
 
   try {
     const res = await generateWithRetry(ai, prompt, {
-      systemInstruction: TURKMEN_LINGUIST_INSTRUCTION,
+      systemInstruction: getLinguistInstruction(uiLang),
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.ARRAY,
@@ -157,10 +178,12 @@ SÖZLER SANAWY: ${JSON.stringify(batch)}`;
             partOfSpeech: { type: Type.STRING },
             level: { type: Type.STRING },
             tk: { type: Type.STRING },
+            ru: { type: Type.STRING },
+            en: { type: Type.STRING },
             transcription: { type: Type.STRING },
             phoneticGuide: { type: Type.STRING },
           },
-          required: ['word', 'lemma', 'partOfSpeech', 'level', 'tk', 'transcription', 'phoneticGuide'],
+          required: ['word', 'lemma', 'partOfSpeech', 'level', 'tk', 'ru', 'en', 'transcription', 'phoneticGuide'],
         },
       },
     });
@@ -175,7 +198,8 @@ SÖZLER SANAWY: ${JSON.stringify(batch)}`;
 async function fillMissingGlossaryTokens(
   ai: GoogleGenAI,
   missingTokens: string[],
-  contextSnippet: string
+  contextSnippet: string,
+  uiLang: UiLang = 'tk'
 ) {
   if (missingTokens.length === 0) return [];
   const capped = missingTokens.slice(0, 450);
@@ -186,11 +210,10 @@ async function fillMissingGlossaryTokens(
   }
 
   const allResults: Array<Record<string, unknown>> = [];
-  // Process 2 chunks concurrently to stay fast without hitting rate limits or output truncation
   for (let i = 0; i < chunks.length; i += 2) {
     const pair = chunks.slice(i, i + 2);
     const pairResults = await Promise.all(
-      pair.map((chunk) => fillMissingGlossaryTokensBatch(ai, chunk, contextSnippet))
+      pair.map((chunk) => fillMissingGlossaryTokensBatch(ai, chunk, contextSnippet, uiLang))
     );
     for (const r of pairResults) {
       allResults.push(...r);
@@ -211,40 +234,55 @@ async function createServer() {
     });
   });
 
-  // 1. Analyze an English word (or short phrase) -> Turkmen translation, CEFR level, IPA, phonetic guide, examples
+  // 1. Analyze an English word (or short phrase) -> Turkmen, Russian & English meanings, CEFR level, IPA, examples
   app.post('/api/word/analyze', async (req, res) => {
     try {
       const rawWord = String(req.body?.word ?? '').trim();
       const contextSentence = String(req.body?.contextSentence ?? '').trim();
+      const uiLang = normalizeUiLang(req.body?.uiLang);
 
       if (!rawWord) {
         return res.status(400).json({ error: 'Söz boş bolmaly däl.' });
       }
 
+      const noteLangHint =
+        uiLang === 'ru'
+          ? 'Write pronunciationNote and otherMeanings in Russian.'
+          : uiLang === 'en'
+          ? 'Write pronunciationNote and otherMeanings in clear English.'
+          : 'Write pronunciationNote and otherMeanings in clean Turkmen.';
+
       const ai = getAiClient();
-      const prompt = contextSentence
-        ? `Şu iňlis sözüni ýa-da aňlatmasyny takyk derňe: "${rawWord}"\nKontekst: "${contextSentence}"\nTakyk türkmençe terjimesini, goşmaça manylaryny, CEFR derejesini (A1, A2, B1, B2, C1 ýa-da C2), IPA transkripsiýasyny, türkmençe okalyşyny, gysga aýdylyş belligini we 2 sany mysal sözlemini (iňlisçe + türkmençe) ber.`
-        : `Şu iňlis sözüni ýa-da aňlatmasyny takyk derňe: "${rawWord}"\nTakyk türkmençe terjimesini, goşmaça manylaryny, CEFR derejesini (A1, A2, B1, B2, C1 ýa-da C2), IPA transkripsiýasyny, türkmençe okalyşyny, gysga aýdylyş belligini we 2 sany mysal sözlemini (iňlisçe + türkmençe) ber.`;
+      const prompt = `Analyze the English word or phrase "${rawWord}"${contextSentence ? ` in context: "${contextSentence}"` : ''}.
+Return:
+- turkmenTranslation: accurate Turkmen translation
+- russianTranslation: accurate Russian translation
+- englishDefinition: clear English definition (1 short line)
+- CEFR level (A1, A2, B1, B2, C1, or C2)
+- IPA transcription and phoneticGuide
+- ${noteLangHint}
+- 2 example sentences with "en", "tk" (Turkmen), and "ru" (Russian).`;
 
       const response = await generateWithRetry(ai, prompt, {
-        systemInstruction: TURKMEN_LINGUIST_INSTRUCTION,
+        systemInstruction: getLinguistInstruction(uiLang),
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
           properties: {
-            word: { type: Type.STRING, description: 'Arassalanan iňlis sözi' },
-            partOfSpeech: { type: Type.STRING, description: 'Söz topary: at (noun), işlik (verb), sypat (adjective)...' },
-            level: { type: Type.STRING, description: 'CEFR derejesi: A1, A2, B1, B2, C1 ýa-da C2' },
-            turkmenTranslation: { type: Type.STRING, description: 'Iň takyk esasy türkmençe terjimesi' },
+            word: { type: Type.STRING },
+            partOfSpeech: { type: Type.STRING },
+            level: { type: Type.STRING },
+            turkmenTranslation: { type: Type.STRING },
+            russianTranslation: { type: Type.STRING },
+            englishDefinition: { type: Type.STRING },
             otherMeanings: {
               type: Type.ARRAY,
               items: { type: Type.STRING },
-              description: 'Goşmaça kontekst manylary türkmen dilinde',
             },
-            transcription: { type: Type.STRING, description: 'Standart IPA transkripsiýasy' },
-            phoneticGuide: { type: Type.STRING, description: 'Türkmençe okalyş görkezijisi' },
-            pronunciationNote: { type: Type.STRING, description: 'Aýdylyşy boýunça gysgaça türkmençe maslahat' },
+            transcription: { type: Type.STRING },
+            phoneticGuide: { type: Type.STRING },
+            pronunciationNote: { type: Type.STRING },
             examples: {
               type: Type.ARRAY,
               items: {
@@ -252,10 +290,10 @@ async function createServer() {
                 properties: {
                   en: { type: Type.STRING },
                   tk: { type: Type.STRING },
+                  ru: { type: Type.STRING },
                 },
-                required: ['en', 'tk'],
+                required: ['en', 'tk', 'ru'],
               },
-              description: '2 sany mysal sözlem we olaryň takyk türkmençe terjimesi',
             },
           },
           required: [
@@ -263,6 +301,8 @@ async function createServer() {
             'partOfSpeech',
             'level',
             'turkmenTranslation',
+            'russianTranslation',
+            'englishDefinition',
             'otherMeanings',
             'transcription',
             'phoneticGuide',
@@ -282,11 +322,12 @@ async function createServer() {
     }
   });
 
-  // 2. Analyze an English excerpt -> sentences, full Turkmen translation, 100% token coverage glossary
+  // 2. Analyze an English excerpt -> sentences (tk + ru), full translations, 100% token coverage glossary (tk + ru + en)
   app.post('/api/text/analyze', async (req, res) => {
     try {
       const rawText = String(req.body?.text ?? '').trim();
       const title = String(req.body?.title ?? '').trim();
+      const uiLang = normalizeUiLang(req.body?.uiLang);
 
       if (!rawText) {
         return res.status(400).json({ error: 'Tekst boş bolmaly däl.' });
@@ -296,27 +337,29 @@ async function createServer() {
       const uniqueTokens = extractUniqueTokens(clippedText).slice(0, 450);
 
       const ai = getAiClient();
-      const prompt = `Aşakdaky iňlisçe teksti çalt we takyk derňe:
-1) PDF setir bölmelerini birikdirip, gysga sözbaşy (title) düz.
-2) Teksti sözlem-sözlem bölüp her sözlemiň iňlisçesini we takyk türkmençe terjimesini ber.
-3) Tekstiň doly, akıcı türkmençe terjimesini ýaz (fullTranslation).
-4) Aşakdaky sanawdaky sözler üçin glossaryEntries düz (artikllary, çalyşmalary, işlikleri we ýönekeý sözleri hem goşup):
-   - word (SANAWDAKY EDIL ÖZI ÝALY kiçi harp görnüşi)
-   - lemma (asyl lugat görnüşi)
+      const prompt = `Analyze the following English text accurately and fast:
+1) Produce a concise title.
+2) Split the text into sentences; for each sentence provide en (English), tk (accurate Turkmen translation), and ru (accurate Russian translation).
+3) Provide fullTranslation (fluent Turkmen translation), fullTranslationRu (fluent Russian translation), and fullTranslationEn (concise English summary).
+4) Build glossaryEntries for the tokens below (including articles, pronouns, verbs, etc.):
+   - word (EXACT lowercase form from list)
+   - lemma (base dictionary word)
    - partOfSpeech
-   - level (A1, A2, B1, B2, C1 ýa-da C2)
-   - tk (kontekst boýunça takyk türkmençe terjimesi)
+   - level (A1..C2)
+   - tk (accurate Turkmen translation in context)
+   - ru (accurate Russian translation in context)
+   - en (concise English definition)
    - transcription (IPA)
-   - phoneticGuide (türkmençe okalyşy)
+   - phoneticGuide (readable pronunciation guide)
 
-GLOSSARY SÖZLERI (${uniqueTokens.length} söz):
+GLOSSARY TOKENS (${uniqueTokens.length} words):
 ${JSON.stringify(uniqueTokens.slice(0, 100))}
 
-TEKST:
+TEXT:
 ${clippedText}`;
 
       const response = await generateWithRetry(ai, prompt, {
-        systemInstruction: TURKMEN_LINGUIST_INSTRUCTION,
+        systemInstruction: getLinguistInstruction(uiLang),
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         responseMimeType: 'application/json',
         responseSchema: {
@@ -324,6 +367,8 @@ ${clippedText}`;
           properties: {
             title: { type: Type.STRING },
             fullTranslation: { type: Type.STRING },
+            fullTranslationRu: { type: Type.STRING },
+            fullTranslationEn: { type: Type.STRING },
             sentences: {
               type: Type.ARRAY,
               items: {
@@ -331,8 +376,9 @@ ${clippedText}`;
                 properties: {
                   en: { type: Type.STRING },
                   tk: { type: Type.STRING },
+                  ru: { type: Type.STRING },
                 },
-                required: ['en', 'tk'],
+                required: ['en', 'tk', 'ru'],
               },
             },
             glossaryEntries: {
@@ -345,14 +391,16 @@ ${clippedText}`;
                   partOfSpeech: { type: Type.STRING },
                   level: { type: Type.STRING },
                   tk: { type: Type.STRING },
+                  ru: { type: Type.STRING },
+                  en: { type: Type.STRING },
                   transcription: { type: Type.STRING },
                   phoneticGuide: { type: Type.STRING },
                 },
-                required: ['word', 'lemma', 'partOfSpeech', 'level', 'tk', 'transcription', 'phoneticGuide'],
+                required: ['word', 'lemma', 'partOfSpeech', 'level', 'tk', 'ru', 'en', 'transcription', 'phoneticGuide'],
               },
             },
           },
-          required: ['title', 'fullTranslation', 'sentences', 'glossaryEntries'],
+          required: ['title', 'fullTranslation', 'fullTranslationRu', 'fullTranslationEn', 'sentences', 'glossaryEntries'],
         },
       });
 
@@ -361,13 +409,12 @@ ${clippedText}`;
         parsed.title = title;
       }
 
-      // Normalize glossary entries & fill ALL omitted tokens via 45-token chunks so 100% coverage is guaranteed
       const entriesMap = new Map<string, Record<string, unknown>>();
       const absorbEntries = (items: unknown[]) => {
         for (const item of items) {
           if (item && typeof item === 'object') {
             const rec = item as Record<string, unknown>;
-            if (rec.word && rec.tk) {
+            if (rec.word && (rec.tk || rec.ru)) {
               const key = String(rec.word).toLowerCase().replace(/’/g, "'").replace(/^['-]+|['-]+$/g, '').trim();
               if (key) {
                 entriesMap.set(key, {
@@ -392,12 +439,11 @@ ${clippedText}`;
 
       let missing = allTargetTokens.filter((t) => !entriesMap.has(t));
       if (missing.length > 0) {
-        const filled = await fillMissingGlossaryTokens(ai, missing, clippedText);
+        const filled = await fillMissingGlossaryTokens(ai, missing, clippedText, uiLang);
         absorbEntries(filled);
-        // One quick final sweep if Gemini still skipped a few tokens
         missing = allTargetTokens.filter((t) => !entriesMap.has(t));
         if (missing.length > 0 && missing.length <= 60) {
-          const retried = await fillMissingGlossaryTokens(ai, missing, clippedText);
+          const retried = await fillMissingGlossaryTokens(ai, missing, clippedText, uiLang);
           absorbEntries(retried);
         }
       }
@@ -418,6 +464,7 @@ ${clippedText}`;
         ? req.body.images.slice(0, 4)
         : [];
       const title = String(req.body?.title ?? '').trim();
+      const uiLang = normalizeUiLang(req.body?.uiLang);
 
       if (images.length === 0) {
         return res.status(400).json({ error: 'PDF sahypa şekilleri iberilmedi.' });
@@ -432,17 +479,17 @@ ${clippedText}`;
           },
         })),
         {
-          text: `Bu PDF sahypasyndaky iňlisçe teksti we mysal sözlemleri doly oka (OCR):
-1) Okalan arassa iňlisçe teksti (rawText) ýaz.
-2) Gysga sözbaşy (title) düz.
-3) Teksti sözlem-sözlem bölüp her sözlemiň iňlisçesini we takyk türkmençe terjimesini (sentences) ber.
-4) Tekstiň doly türkmençe terjimesini (fullTranslation) ýaz.
-5) Tekstdäki tapawutly iňlis sözleriniň ählisi üçin (glossaryEntries) word (kiçi harpda edil tekstde görnüşi ýaly), lemma, partOfSpeech, level (A1..C2), tk, transcription (IPA) we phoneticGuide ber.`,
+          text: `Read all English text and example sentences in these PDF page images (OCR):
+1) Write clean extracted English rawText.
+2) Create a short title.
+3) Split into sentences and provide each sentence in English (en), accurate Turkmen (tk), and natural Russian (ru).
+4) Provide fullTranslation (Turkmen), fullTranslationRu (Russian), and fullTranslationEn (English concise summary).
+5) Provide glossaryEntries for all unique English words: word (lowercase as in text), lemma, partOfSpeech, level (A1..C2), tk (Turkmen), ru (Russian), en (concise English definition), transcription (IPA), phoneticGuide.`,
         },
       ];
 
       const response = await generateWithRetry(ai, [{ role: 'user', parts }], {
-        systemInstruction: TURKMEN_LINGUIST_INSTRUCTION,
+        systemInstruction: getLinguistInstruction(uiLang),
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         responseMimeType: 'application/json',
         responseSchema: {
@@ -451,6 +498,8 @@ ${clippedText}`;
             title: { type: Type.STRING },
             rawText: { type: Type.STRING },
             fullTranslation: { type: Type.STRING },
+            fullTranslationRu: { type: Type.STRING },
+            fullTranslationEn: { type: Type.STRING },
             sentences: {
               type: Type.ARRAY,
               items: {
@@ -458,8 +507,9 @@ ${clippedText}`;
                 properties: {
                   en: { type: Type.STRING },
                   tk: { type: Type.STRING },
+                  ru: { type: Type.STRING },
                 },
-                required: ['en', 'tk'],
+                required: ['en', 'tk', 'ru'],
               },
             },
             glossaryEntries: {
@@ -472,14 +522,16 @@ ${clippedText}`;
                   partOfSpeech: { type: Type.STRING },
                   level: { type: Type.STRING },
                   tk: { type: Type.STRING },
+                  ru: { type: Type.STRING },
+                  en: { type: Type.STRING },
                   transcription: { type: Type.STRING },
                   phoneticGuide: { type: Type.STRING },
                 },
-                required: ['word', 'lemma', 'partOfSpeech', 'level', 'tk', 'transcription', 'phoneticGuide'],
+                required: ['word', 'lemma', 'partOfSpeech', 'level', 'tk', 'ru', 'en', 'transcription', 'phoneticGuide'],
               },
             },
           },
-          required: ['title', 'rawText', 'fullTranslation', 'sentences', 'glossaryEntries'],
+          required: ['title', 'rawText', 'fullTranslation', 'fullTranslationRu', 'fullTranslationEn', 'sentences', 'glossaryEntries'],
         },
       });
 
@@ -491,7 +543,7 @@ ${clippedText}`;
         for (const item of items) {
           if (item && typeof item === 'object') {
             const rec = item as Record<string, unknown>;
-            if (rec.word && rec.tk) {
+            if (rec.word && (rec.tk || rec.ru)) {
               const key = String(rec.word).toLowerCase().replace(/’/g, "'").replace(/^['-]+|['-]+$/g, '').trim();
               if (key) {
                 entriesMap.set(key, {
@@ -512,11 +564,11 @@ ${clippedText}`;
       const extractedTokens = extractUniqueTokens(String(parsed.rawText ?? '')).slice(0, 400);
       let missing = extractedTokens.filter((t) => !entriesMap.has(t));
       if (missing.length > 0) {
-        const filled = await fillMissingGlossaryTokens(ai, missing, String(parsed.rawText ?? ''));
+        const filled = await fillMissingGlossaryTokens(ai, missing, String(parsed.rawText ?? ''), uiLang);
         absorbEntries(filled);
         missing = extractedTokens.filter((t) => !entriesMap.has(t));
         if (missing.length > 0 && missing.length <= 60) {
-          const retried = await fillMissingGlossaryTokens(ai, missing, String(parsed.rawText ?? ''));
+          const retried = await fillMissingGlossaryTokens(ai, missing, String(parsed.rawText ?? ''), uiLang);
           absorbEntries(retried);
         }
       }
@@ -535,6 +587,7 @@ ${clippedText}`;
     try {
       const rawTokens: unknown[] = Array.isArray(req.body?.tokens) ? req.body.tokens : [];
       const context = String(req.body?.context ?? '').trim();
+      const uiLang = normalizeUiLang(req.body?.uiLang);
 
       const cleaned = Array.from(
         new Set(
@@ -554,7 +607,7 @@ ${clippedText}`;
         for (const item of items) {
           if (item && typeof item === 'object') {
             const rec = item as Record<string, unknown>;
-            if (rec.word && rec.tk) {
+            if (rec.word && (rec.tk || rec.ru)) {
               const key = String(rec.word).toLowerCase().replace(/’/g, "'").replace(/^['-]+|['-]+$/g, '').trim();
               if (key) {
                 entriesMap.set(key, {
@@ -568,12 +621,12 @@ ${clippedText}`;
         }
       };
 
-      const firstPass = await fillMissingGlossaryTokens(ai, cleaned, context);
+      const firstPass = await fillMissingGlossaryTokens(ai, cleaned, context, uiLang);
       absorb(firstPass);
 
       const remaining = cleaned.filter((t) => !entriesMap.has(t));
       if (remaining.length > 0 && remaining.length <= 60) {
-        const secondPass = await fillMissingGlossaryTokens(ai, remaining, context);
+        const secondPass = await fillMissingGlossaryTokens(ai, remaining, context, uiLang);
         absorb(secondPass);
       }
 
@@ -585,36 +638,221 @@ ${clippedText}`;
     }
   });
 
-  // 3. Evaluate user's English translation or grammar answer with detailed Turkmen explanation
+  // 2d. Batch-localize existing saved vocabulary words (fills turkmenTranslation, russianTranslation, englishDefinition, examples[].tk/ru)
+  app.post('/api/words/localize-batch', async (req, res) => {
+    try {
+      const items: Array<{
+        id: string;
+        word: string;
+        partOfSpeech?: string;
+        turkmenTranslation?: string;
+        russianTranslation?: string;
+        englishDefinition?: string;
+        examples?: Array<{ en: string; tk?: string; ru?: string }>;
+        exampleEn?: string;
+      }> = Array.isArray(req.body?.words) ? req.body.words.slice(0, 40) : [];
+
+      if (items.length === 0) {
+        return res.json({ items: [] });
+      }
+
+      const ai = getAiClient();
+      const compactInput = items.map((it) => {
+        const examplesArr = Array.isArray(it.examples) && it.examples.length > 0
+          ? it.examples.slice(0, 2)
+          : it.exampleEn
+          ? [{ en: String(it.exampleEn), tk: '', ru: '' }]
+          : [];
+        return {
+          id: String(it.id),
+          word: String(it.word),
+          partOfSpeech: String(it.partOfSpeech || ''),
+          tk: String(it.turkmenTranslation || ''),
+          ru: String(it.russianTranslation || ''),
+          enDef: String(it.englishDefinition || ''),
+          examplesEn: examplesArr.map((e) => String(e.en || '')).filter(Boolean),
+        };
+      });
+
+      const prompt = `Localize each English vocabulary item into ALL THREE languages: Turkmen (tk), Russian (ru), and concise English definition (en).
+If "tk" or "ru" or "enDef" is already provided, keep or refine its exact sense across all three languages.
+For each item return:
+- id (exact same id)
+- turkmenTranslation (clean literary Turkmen translation using ä, ö, ü, ý, ž, ň, ş, ç)
+- russianTranslation (accurate literary Russian translation matching part of speech)
+- englishDefinition (concise 1-line clear English definition)
+- examplesTk (array of Turkmen translations matching examplesEn in exact order)
+- examplesRu (array of Russian translations matching examplesEn in exact order)
+
+ITEMS:
+${JSON.stringify(compactInput)}`;
+
+      const response = await generateWithRetry(ai, prompt, {
+        systemInstruction: getLinguistInstruction('tk'),
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              id: { type: Type.STRING },
+              turkmenTranslation: { type: Type.STRING },
+              russianTranslation: { type: Type.STRING },
+              englishDefinition: { type: Type.STRING },
+              examplesTk: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              examplesRu: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+            },
+            required: [
+              'id',
+              'turkmenTranslation',
+              'russianTranslation',
+              'englishDefinition',
+              'examplesTk',
+              'examplesRu',
+            ],
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? '[]').trim());
+      return res.json({ items: Array.isArray(parsed) ? parsed : [] });
+    } catch (error) {
+      console.error('Error in /api/words/localize-batch:', error);
+      const formatted = formatApiError(error, 'Sözler terjime edilende näsazlyk ýüze çykdy.');
+      return res.status(formatted.status).json({ error: formatted.error });
+    }
+  });
+
+  // 2e. Localize an existing analyzed text (fills fullTranslation/Ru/En, sentences[].tk/ru, glossary tk/ru/en)
+  app.post('/api/text/localize', async (req, res) => {
+    try {
+      const sentencesEn: string[] = Array.isArray(req.body?.sentencesEn)
+        ? req.body.sentencesEn.map((s: unknown) => String(s ?? '')).slice(0, 100)
+        : [];
+      const glossaryKeys: Array<{ key?: string; word: string; lemma?: string; tk?: string; ru?: string; en?: string }> = Array.isArray(
+        req.body?.glossaryItems
+      )
+        ? req.body.glossaryItems.slice(0, 200)
+        : [];
+
+      const normalizedGlossaryItems = glossaryKeys.map((g) => ({
+        key: String(g.key || g.word || '').toLowerCase().trim(),
+        word: String(g.word || g.key || ''),
+        tk: String(g.tk || ''),
+        ru: String(g.ru || ''),
+        en: String(g.en || ''),
+      }));
+
+      const ai = getAiClient();
+      const prompt = `Translate the English sentences and glossary words below into ALL THREE languages (Turkmen, Russian, and concise English):
+- fullTranslation: fluent literary Turkmen translation of all sentences combined (ä, ö, ü, ý, ž, ň, ş, ç)
+- fullTranslationRu: fluent literary Russian translation of all sentences combined
+- fullTranslationEn: concise 1-2 sentence English summary
+- sentencesTk: array of Turkmen translations in exact 1-to-1 order matching sentencesEn
+- sentencesRu: array of Russian translations in exact 1-to-1 order matching sentencesEn
+- glossaryLocalized: array matching glossaryItems in full, with { key (exact same key), tk, ru, en }
+
+sentencesEn:
+${JSON.stringify(sentencesEn)}
+
+glossaryItems:
+${JSON.stringify(normalizedGlossaryItems)}`;
+
+      const response = await generateWithRetry(ai, prompt, {
+        systemInstruction: getLinguistInstruction('tk'),
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            fullTranslation: { type: Type.STRING },
+            fullTranslationRu: { type: Type.STRING },
+            fullTranslationEn: { type: Type.STRING },
+            sentencesTk: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+            sentencesRu: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+            glossaryLocalized: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  key: { type: Type.STRING },
+                  tk: { type: Type.STRING },
+                  ru: { type: Type.STRING },
+                  en: { type: Type.STRING },
+                },
+                required: ['key', 'tk', 'ru', 'en'],
+              },
+            },
+          },
+          required: [
+            'fullTranslation',
+            'fullTranslationRu',
+            'fullTranslationEn',
+            'sentencesTk',
+            'sentencesRu',
+            'glossaryLocalized',
+          ],
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? '{}').trim());
+      return res.json(parsed);
+    } catch (error) {
+      console.error('Error in /api/text/localize:', error);
+      const formatted = formatApiError(error, 'Tekst terjime edilende näsazlyk ýüze çykdy.');
+      return res.status(formatted.status).json({ error: formatted.error });
+    }
+  });
+
+  // 3. Evaluate user's English translation or grammar answer with detailed localized explanation
   app.post('/api/game/evaluate', async (req, res) => {
     try {
-      const { mode, promptTk, englishTemplate, userAnswer, expectedAnswers } = req.body ?? {};
+      const { mode, promptTk, englishTemplate, userAnswer, expectedAnswers, uiLang: rawLang } = req.body ?? {};
+      const uiLang = normalizeUiLang(rawLang);
       if (!userAnswer || !promptTk) {
         return res.status(400).json({ error: 'Jogap ýa-da sorag ýetmeýär.' });
       }
 
-      const ai = getAiClient();
-      const prompt = `Okuwçy iňlis dili boýunça test tabşyrdy. Jogabyny adalatly we takyk barla.
-Oýun görnüşi: ${mode === 'fill_blank' ? 'Grammatika boşlugyny doldurmak' : 'Türkmençeden iňlisçä sözlem terjimesi'}
-Türkmençe sorag / sözlem: "${promptTk}"
-${englishTemplate ? `Iňlisçe şablon: "${englishTemplate}"` : ''}
-Garaşylýan dogry wariantlar: ${JSON.stringify(expectedAnswers ?? [])}
-Okuwçynyň ýazan jogaby: "${userAnswer}"
+      const explanationLang =
+        uiLang === 'ru'
+          ? 'Write explanationTk and grammarTipTk in clear Russian.'
+          : uiLang === 'en'
+          ? 'Write explanationTk and grammarTipTk in clear English.'
+          : 'Write explanationTk and grammarTipTk in clean Turkmen.';
 
-Eger okuwçynyň jogaby manysy we grammatikasy taýdan dogry bolsa (hatda başga sinonim ýa-da dogry wariant ulanan bolsa-da), isCorrect = true diýip hasapla.
-Netije bilen bilelikde türkmen dilinde jikme-jik düşündiriş (explanationTk) we grammatika maslahatyny (grammarTipTk) ber.`;
+      const ai = getAiClient();
+      const prompt = `Evaluate this English student answer fairly and accurately.
+Mode: ${mode === 'fill_blank' ? 'Grammar Fill-in-Blank' : 'Sentence Translation to English'}
+Prompt: "${promptTk}"
+${englishTemplate ? `English template: "${englishTemplate}"` : ''}
+Expected acceptable answers: ${JSON.stringify(expectedAnswers ?? [])}
+Student answer: "${userAnswer}"
+
+If the student's answer is grammatically and semantically correct (even using an acceptable synonym/contraction), set isCorrect = true.
+${explanationLang}`;
 
       const response = await generateWithRetry(ai, prompt, {
-        systemInstruction: TURKMEN_LINGUIST_INSTRUCTION,
+        systemInstruction: getLinguistInstruction(uiLang),
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
           properties: {
             isCorrect: { type: Type.BOOLEAN },
-            correctedAnswer: { type: Type.STRING, description: 'Iň gowy dogry iňlisçe jogap' },
-            explanationTk: { type: Type.STRING, description: 'Näme üçin dogry ýa-da nädogrydygyny düşündirýän jikme-jik türkmençe tekst' },
-            grammarTipTk: { type: Type.STRING, description: 'Degişli grammatika kadalary barada gysga türkmençe bellik' },
+            correctedAnswer: { type: Type.STRING },
+            explanationTk: { type: Type.STRING },
+            grammarTipTk: { type: Type.STRING },
           },
           required: ['isCorrect', 'correctedAnswer', 'explanationTk', 'grammarTipTk'],
         },
@@ -629,38 +867,50 @@ Netije bilen bilelikde türkmen dilinde jikme-jik düşündiriş (explanationTk)
     }
   });
 
-  // 4. Generate custom Turkmen->English & Grammar Fill-in-Blank questions (supports unit topic + CEFR level)
+  // 4. Generate custom localized->English & Grammar Fill-in-Blank questions (supports unit topic + CEFR level)
   app.post('/api/game/generate-grammar', async (req, res) => {
     try {
       const words: Array<{ word: string; tk: string }> = Array.isArray(req.body?.words) ? req.body.words : [];
       const count = Math.min(Number(req.body?.count) || 6, 12);
       const unitTopic = String(req.body?.unitTopic ?? '').trim();
       const targetLevel = req.body?.level ? normalizeCefr(req.body.level) : undefined;
+      const uiLang = normalizeUiLang(req.body?.uiLang);
 
       const ai = getAiClient();
       const vocabHint = words.length
-        ? `Şu öwrenilýän sözleri mümkin boldugyça ulan: ${words.slice(0, 15).map((w) => `${w.word} (${w.tk})`).join(', ')}.`
-        : 'Umumy öwreniş üçin peýdaly iňlisçe sözleri we wagt formalaryny ulan.';
+        ? `Use these target vocabulary words when natural: ${words.slice(0, 15).map((w) => `${w.word} (${w.tk})`).join(', ')}.`
+        : 'Use practical English vocabulary and verb tenses.';
       const topicHint = unitTopic
-        ? `Soraglary gönüden-göni Raymond Murphy "Essential Grammar in Use" kitabyndaky şu grammatika temasyna bagla: "${unitTopic}"${targetLevel ? ` (CEFR derejesi: ${targetLevel})` : ''}.`
+        ? `Tie the exercises directly to Raymond Murphy "Essential Grammar in Use" topic: "${unitTopic}"${targetLevel ? ` (CEFR: ${targetLevel})` : ''}.`
         : '';
 
-      const prompt = `${count} sany iňlisçe grammatika we terjime soragyny döret (ýarysy "translate_tk_to_en", ýarysy "fill_blank" görnüşinde).
+      const explanationTarget =
+        uiLang === 'ru'
+          ? 'Write promptTk/explanationTk in Russian (or fill promptRu/explanationRu with Russian AND promptTk/explanationTk in Turkmen).'
+          : uiLang === 'en'
+          ? 'Write promptTk (use clear English instruction/translation cue) and explanationTk in clear English (and fill explanationEn).'
+          : 'Write promptTk and explanationTk in clean Turkmen.';
+
+      const prompt = `Create ${count} English grammar and translation exercises (half "translate_tk_to_en", half "fill_blank").
 ${topicHint}
 ${vocabHint}
-Her soragda:
-- type: "translate_tk_to_en" ýa-da "fill_blank"
-- promptTk: Türkmen dilinde sözlem (terjime üçin) ýa-da boşlukly sözlemiň türkmençe manysy/görkezmesi
-- englishTemplate: diňe "fill_blank" üçin boşlukly iňlisçe sözlem
-- hint: okuwçy üçin gysgaça kömek
-- expectedAnswers: dogry kabul edilýän iňlisçe jogaplar massiwi
-- explanationTk: jogabyň näme üçin şeýledigini düşündirýän doly türkmençe grammatik düşündiriş
-- topic: grammatika temasy
-- level: ${targetLevel || 'A1, A2, B1 ýa-da B2'}
-- targetWord: bu soraga degişli esasy iňlis sözi (eger bar bolsa)`;
+${explanationTarget}
+For each item provide:
+- type: "translate_tk_to_en" or "fill_blank"
+- promptTk: source sentence to translate or cue/meaning
+- promptRu: Russian equivalent of promptTk
+- englishTemplate: English sentence with ___ blank (only for "fill_blank")
+- hint: brief helpful clue
+- expectedAnswers: array of acceptable English answers
+- explanationTk: thorough grammar explanation
+- explanationRu: Russian grammar explanation
+- explanationEn: English grammar explanation
+- topic: grammar topic name
+- level: ${targetLevel || 'A1, A2, B1, or B2'}
+- targetWord: primary English word tested (if applicable)`;
 
       const response = await generateWithRetry(ai, prompt, {
-        systemInstruction: TURKMEN_LINGUIST_INSTRUCTION,
+        systemInstruction: getLinguistInstruction(uiLang),
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         responseMimeType: 'application/json',
         responseSchema: {
@@ -670,6 +920,7 @@ Her soragda:
             properties: {
               type: { type: Type.STRING },
               promptTk: { type: Type.STRING },
+              promptRu: { type: Type.STRING },
               englishTemplate: { type: Type.STRING },
               hint: { type: Type.STRING },
               expectedAnswers: {
@@ -677,6 +928,8 @@ Her soragda:
                 items: { type: Type.STRING },
               },
               explanationTk: { type: Type.STRING },
+              explanationRu: { type: Type.STRING },
+              explanationEn: { type: Type.STRING },
               topic: { type: Type.STRING },
               level: { type: Type.STRING },
               targetWord: { type: Type.STRING },
@@ -704,45 +957,53 @@ Her soragda:
       const unitTitleTk = String(req.body?.unitTitleTk ?? '').trim();
       const difficulty = String(req.body?.difficulty ?? 'Intermediate').trim();
       const nextTestNumber = Number(req.body?.nextTestNumber) || 1;
+      const uiLang = normalizeUiLang(req.body?.uiLang);
       const seenPrompts: string[] = Array.isArray(req.body?.seenPrompts)
         ? req.body.seenPrompts.map((p: unknown) => String(p)).slice(0, 60)
         : [];
 
       const difficultyDescriptions: Record<string, string> = {
-        Beginner: 'A1 başlangyç dereje — ýönekeý gündelik sözlemler, açyk görnüşler, başlangyç leksika.',
-        Elementary: 'A1–A2 dereje — gündelik durmuş we okuw konteksti, esasy istisnalar.',
-        'Pre-Intermediate': 'A2+ dereje — uzynrak sözlemler, sözsoňulary we sorag düzülişleri.',
-        Intermediate: 'B1 orta dereje — TOEFL giriş akademiki leksikasy, çylşyrymly eýeler we zaman baglanyşygy.',
-        'Upper-Intermediate': 'B2 dereje — akademiki tekstler, inçe grammatiki traplar, TOEFL 5.0 taýýarlyk.',
-        Advanced: 'C1 / Advanced TOEFL dereje — çylşyrymly eýeler (neither...nor, sanalmaýan atlar, together with, inverting/formal structures), TOEFL 5.0–6.0 akademiki grammatika.',
+        Beginner: 'A1 beginner — simple everyday sentences, clear patterns, core vocabulary.',
+        Elementary: 'A1–A2 level — daily and study context, basic exceptions.',
+        'Pre-Intermediate': 'A2+ level — longer sentences, prepositions, question word order.',
+        Intermediate: 'B1 level — TOEFL entry academic vocabulary, compound subjects, tense coherence.',
+        'Upper-Intermediate': 'B2 level — academic passages, subtle grammar traps, TOEFL 5.0 preparation.',
+        Advanced: 'C1 / Advanced TOEFL level — complex subjects (neither...nor, uncountable nouns, together with, formal/academic structures), TOEFL 5.0–6.0 prep.',
       };
 
       const seenBlock =
         seenPrompts.length > 0
-          ? `\nÖŇKI SYNAGLARDA ULANYLAN SÖZLEMLER (BULARÝ HIC HAÇAN GAÝTALAMA — ÄHLISI TÄZE WE BAŞGA SÖZLEMLER BOLSUN):\n${JSON.stringify(seenPrompts)}`
+          ? `\nPREVIOUSLY USED SENTENCES (NEVER REPEAT ANY OF THESE — EVERY ITEM MUST BE BRAND NEW):\n${JSON.stringify(seenPrompts)}`
           : '';
 
+      const langDirective =
+        uiLang === 'ru'
+          ? 'Write all instructions (introTk, rulesTk, instructionsTk), translation prompts in Section F, and explanations (explanationTk) in clear Russian.'
+          : uiLang === 'en'
+          ? 'Write all instructions (introTk, rulesTk, instructionsTk), rewriting/meaning cues in Section F, and explanations (explanationTk) in clear English.'
+          : 'Write all instructions (introTk, rulesTk, instructionsTk), translation prompts in Section F, and explanations (explanationTk) in clean Turkmen.';
+
       const ai = getAiClient();
-      const prompt = `Raymond Murphy "Essential Grammar in Use" kitabyndaky şu bölüm boýunça TÄZE we GAÝTALANMAÝAN köp bölümli synag döret:
-Bölüm: ${unitRange} — ${unitTitleEn} (${unitTitleTk})
-Kynlyk derejesi: ${difficulty} (${difficultyDescriptions[difficulty] || difficulty})
-Synag belgisi: Test №${nextTestNumber}
-Maksat: Okuwçy TOEFL-dan 5.0+ bal almak üçin taýýarlanýar.
+      const prompt = `Create a NEW, NON-REPEATING 6-section grammar test based on Raymond Murphy "Essential Grammar in Use":
+Unit: ${unitRange} — ${unitTitleEn} (${unitTitleTk})
+Difficulty: ${difficulty} (${difficultyDescriptions[difficulty] || difficulty})
+Test number: Test №${nextTestNumber}
+Goal: Student is preparing for TOEFL 5.0+.
 ${seenBlock}
 
-Şu 6 bölümli gurluşy (sections: A, B, C, D, E, F) TAKYK berjaý et:
-- A) Choose / Fill the correct form (5 sorag, her biri 1–2 bal) — boş ýerlere dogry işlik/forma ýazmak.
-- B) Transformation / Contracted or Negative forms (4 sorag, her biri 1 bal) — sözlemi talap edilýän görnüşe öwürmek ýa-da gysgaltmak.
-- C) Make questions (4 sorag, her biri 2 bal) — ýaý içindäki sözlerden grammatik taýdan dogry sorag düzmek, mysal: (why / neither of your classmates / present / today).
-- D) Write short answers (4 sorag, her biri 1 bal) — soraga görkezilen (Yes) / (No) boýunça gysga jogap ýazmak.
-- E) Find and correct the mistakes (4 sorag, her biri 2 bal) — ýalňyşlykly sözlem berilýär, okuwçy düzedip tutuş sözlemi ýazýar.
-- F) Translate into English (3 sorag, her biri 2 bal) — türkmençe sözlemleri iňlisçä grammatiki taýdan takyk terjime etmek.
+Strictly follow this 6-section structure (sections: A, B, C, D, E, F):
+- A) Choose / Fill the correct form (5 items, 1–2 points each)
+- B) Transformation / Contracted or Negative forms (4 items, 1 point each)
+- C) Make questions (4 items, 2 points each — e.g. "(why / neither of your classmates / present / today)")
+- D) Write short answers (4 items, 1 point each — e.g. "(Yes)" / "(No)")
+- E) Find and correct the mistakes (4 items, 2 points each)
+- F) Translate / Rewrite into academic English (3 items, 2 points each)
 
-Ähli instruksiýalary (introTk, rulesTk, instructionsTk) we düşündirişleri (explanationTk) arassa Türkmen dilinde ýaz.
-Her item üçin: prompt, points (1 ýa-da 2), expectedAnswers (kabul edilýän dogry iňlisçe jogap wariantlary), explanationTk.`;
+${langDirective}
+For each item provide: prompt, points (1 or 2), expectedAnswers (valid English answers array), explanationTk.`;
 
       const response = await generateWithRetry(ai, prompt, {
-        systemInstruction: TURKMEN_LINGUIST_INSTRUCTION,
+        systemInstruction: getLinguistInstruction(uiLang),
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         responseMimeType: 'application/json',
         responseSchema: {
@@ -834,7 +1095,7 @@ Her item üçin: prompt, points (1 ýa-da 2), expectedAnswers (kabul edilýän d
           introTk: String(raw.introTk || ''),
           rulesTk: Array.isArray(raw.rulesTk)
             ? raw.rulesTk.map((r: unknown) => String(r))
-            : ['Google Translate ulanmaň.', 'Jogaplary üns bilen ýazyň.'],
+            : ['Do not use machine translation.', 'Read every question carefully.'],
           sections,
           createdAt: now,
           source: 'online',
@@ -847,12 +1108,13 @@ Her item üçin: prompt, points (1 ýa-da 2), expectedAnswers (kabul edilýän d
     }
   });
 
-  // 6. Grade a multi-section Grammar Challenge Test item-by-item with detailed Turkmen explanations
+  // 6. Grade a multi-section Grammar Challenge Test item-by-item with detailed localized explanations
   app.post('/api/grammar/grade-challenge', async (req, res) => {
     try {
       const testTitle = String(req.body?.testTitle ?? 'Grammar Test');
       const difficulty = String(req.body?.difficulty ?? 'Intermediate');
       const unitRange = String(req.body?.unitRange ?? '');
+      const uiLang = normalizeUiLang(req.body?.uiLang);
       const sections: Array<{
         code: string;
         title: string;
@@ -887,18 +1149,26 @@ Her item üçin: prompt, points (1 ýa-da 2), expectedAnswers (kabul edilýän d
         }))
       );
 
+      const feedbackLangDirective =
+        uiLang === 'ru'
+          ? 'Write explanationTk and overallAdviceTk in clear Russian.'
+          : uiLang === 'en'
+          ? 'Write explanationTk and overallAdviceTk in clear English.'
+          : 'Write explanationTk and overallAdviceTk in clean Turkmen.';
+
       const ai = getAiClient();
-      const prompt = `Sen örän takyk we adalatly TOEFL iňlis dili mugallymy. Okuwçy şu synagy tabşyrdy:
-Synag: ${testTitle} (${difficulty} · ${unitRange})
+      const prompt = `You are a strict and fair TOEFL English teacher. Student submitted:
+Test: ${testTitle} (${difficulty} · ${unitRange})
 
-Aşakdaky HER BIR sorag üçin okuwçynyň jogabyny barla:
-- Eger jogap grammatiki we many taýdan dogry bolsa (hatda başga kabul ederlikli sinonim ýa-da gysgaltma ulanylan bolsa-da, ýöne gysgaltma talap edilýän bölümde doly görnüş ýazylsa ýalňyş hasapla), isCorrect: true we earnedPoints: maxPoints ber.
-- Iki boşlukly ýa-da bölekleýin dogry jogaplar üçin bölekleýin bal (mysal üçin 2 baldan 1 bal) berip bilersiň.
-- Boş galdyrylan jogaplar üçin earnedPoints: 0, isCorrect: false ber.
-- Her sorag üçin takyk correctedAnswer we arassa Türkmen dilinde näme üçin dogry/ýalňyşdygyny düşündirýän explanationTk ýaz.
-- Ahyrynda okuwçynyň TOEFL-dan 5.0+ bal almak maksady üçin overallAdviceTk maslahatyny ýaz.
+Grade EVERY item:
+- If grammatically and semantically correct (accept valid synonyms or contractions unless contractions were explicitly required), set isCorrect: true and earnedPoints: maxPoints.
+- Award partial credit for multi-blank or partially correct answers.
+- Empty answers get earnedPoints: 0, isCorrect: false.
+- Provide exact correctedAnswer and explanationTk explaining why it is right/wrong.
+- Provide overallAdviceTk tailored for reaching TOEFL 5.0+.
+${feedbackLangDirective}
 
-SORAGLAR WE JOGAPLAR:
+ITEMS AND STUDENT ANSWERS:
 ${JSON.stringify(
   itemsFlat.map((x) => ({
     itemId: x.itemId,
@@ -911,7 +1181,7 @@ ${JSON.stringify(
 )}`;
 
       const response = await generateWithRetry(ai, prompt, {
-        systemInstruction: TURKMEN_LINGUIST_INSTRUCTION,
+        systemInstruction: getLinguistInstruction(uiLang),
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         responseMimeType: 'application/json',
         responseSchema: {
@@ -1071,9 +1341,9 @@ export class ErrorOverlay extends HTMLElement {}
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-  res.sendFile(path.join(distPath, 'index.html'));
-});
+    app.get('/{*splat}', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
   }
 
   app.listen(PORT, '0.0.0.0', () => {

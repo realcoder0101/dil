@@ -10,14 +10,24 @@ import {
   Loader2,
   Play,
   Plus,
+  Search,
   Square,
   Trash2,
   Volume2,
+  X,
 } from 'lucide-react';
 import {
+  getGlossaryMeaning,
+  getSentenceTranslation,
+  getTextFullTranslation,
+} from '../i18n/offlineGlosses';
+import { getT } from '../i18n/translations';
+import {
   AnalyzedText,
+  AppLanguage,
   CEFR_LEVELS,
   CEFRLevel,
+  SentencePair,
   VocabWord,
   WordGlossaryEntry,
 } from '../types';
@@ -27,6 +37,7 @@ import {
   speakSentencesSequentially,
   stopSpeaking,
 } from '../utils/speech';
+import { localizeSingleTextOnline } from '../utils/localizeSync';
 import {
   buildSyncBundle,
   downloadJsonFile,
@@ -39,6 +50,10 @@ import {
 } from '../utils/storage';
 
 interface TextReaderStudioProps {
+  lang: AppLanguage;
+  meaningLang?: AppLanguage;
+  enGlossMode?: AppLanguage;
+  onChangeEnGlossMode?: (mode: AppLanguage) => void;
   texts: AnalyzedText[];
   words: VocabWord[];
   isOnline: boolean;
@@ -70,6 +85,10 @@ function tokenizeSentence(sentence: string): TokenPart[] {
 }
 
 export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
+  lang,
+  meaningLang,
+  enGlossMode = 'tk',
+  onChangeEnGlossMode,
   texts,
   words,
   isOnline,
@@ -79,6 +98,11 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
   onAddWordFromReader,
   onAddWordsBatch,
 }) => {
+  const t = getT(lang);
+  const effectiveMeaningLang = meaningLang ?? lang;
+  const effectiveSentenceLang: AppLanguage =
+    lang === 'en' ? (enGlossMode || 'tk') : lang;
+
   const [selectedTextId, setSelectedTextId] = useState<string>(
     () => texts[0]?.id ?? ''
   );
@@ -93,6 +117,9 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
   const [isAddingBatch, setIsAddingBatch] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [batchNotice, setBatchNotice] = useState<string | null>(null);
+
+  // Search filter inside reader sentences
+  const [readerSearch, setReaderSearch] = useState('');
 
   // PDF book upload state
   const pdfInputRef = useRef<HTMLInputElement>(null);
@@ -112,13 +139,17 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
   const [speechRate, setSpeechRate] = useState<number>(0.95);
   const [showPerSentenceTk, setShowPerSentenceTk] = useState<boolean>(true);
 
-  // Interactive word hover & click inspector
+  // Viewport-positioned hover tooltip (never clipped inside scroll container)
   const [hoveredWord, setHoveredWord] = useState<{
     key: string;
     display: string;
     entry: WordGlossaryEntry | null;
     sentenceIdx: number;
+    left: number;
+    top: number;
+    bottom: number;
   } | null>(null);
+
   const [inspectedWord, setInspectedWord] = useState<{
     key: string;
     display: string;
@@ -128,6 +159,7 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
   const [isEnrichingWord, setIsEnrichingWord] = useState(false);
   const [copiedJson, setCopiedJson] = useState(false);
   const autoFilledTextIdsRef = useRef<Set<string>>(new Set());
+  const localizedTextIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     return () => {
@@ -137,8 +169,28 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
   }, []);
 
   const activeText = useMemo(() => {
-    return texts.find((t) => t.id === selectedTextId) || texts[0] || null;
+    return texts.find((tItem) => tItem.id === selectedTextId) || texts[0] || null;
   }, [texts, selectedTextId]);
+
+  const filteredSentences = useMemo(() => {
+    if (!activeText) return [];
+    const q = readerSearch.trim().toLowerCase();
+    return activeText.sentences
+      .map((sentence, origIdx) => ({ sentence, origIdx }))
+      .filter(({ sentence, origIdx }) => {
+        if (!q) return true;
+        const localized = getSentenceTranslation(
+          activeText,
+          origIdx,
+          effectiveSentenceLang
+        ).toLowerCase();
+        return (
+          sentence.en.toLowerCase().includes(q) ||
+          sentence.tk.toLowerCase().includes(q) ||
+          localized.includes(q)
+        );
+      });
+  }, [activeText, readerSearch, effectiveSentenceLang]);
 
   const wordLookupIndex = useMemo(() => {
     const map = new Map<string, VocabWord>();
@@ -186,11 +238,11 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
         setScannedPageImages(res.pageImages);
         setRawInput(
           res.extractedText ||
-            '[Skanerlenen PDF sahypasy tapyldy — «Derňe we Terjime Et» basylanda tekst awtomat okalar]'
+            '[Scanned PDF detected — OCR will run on analyze]'
         );
       }
     } catch {
-      setErrorMsg('PDF faýlyny okap bolmady. Başga PDF ýa-da tekst goýmagy synap görüň.');
+      setErrorMsg('PDF error');
     } finally {
       setIsExtractingPdf(false);
     }
@@ -202,20 +254,21 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
     setIsExtractingPdf(true);
     setScannedPageImages([]);
     try {
-      const clampedEnd = Math.min(pdfTotalPages, Math.max(pdfStartPage, pdfEndPage), pdfStartPage + 3);
+      const clampedEnd = Math.min(
+        pdfTotalPages,
+        Math.max(pdfStartPage, pdfEndPage),
+        pdfStartPage + 3
+      );
       setPdfEndPage(clampedEnd);
       const res = await extractPdfPages(pdfFile, pdfStartPage, clampedEnd, true);
       if (res.extractedText && !res.isScannedLikely) {
         setRawInput(res.extractedText);
       } else if (res.isScannedLikely) {
         setScannedPageImages(res.pageImages);
-        setRawInput(
-          res.extractedText ||
-            '[Skanerlenen PDF sahypalary taýýar — «Derňe we Terjime Et» basyň]'
-        );
+        setRawInput(res.extractedText || '[Scanned PDF ready]');
       }
     } catch {
-      setErrorMsg('Saýlanan PDF sahypalaryny çykaryp bolmady.');
+      setErrorMsg('PDF extract error');
     } finally {
       setIsExtractingPdf(false);
     }
@@ -234,9 +287,11 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
           glossaryMap[key] = {
             word: key,
             lemma: String(e.lemma || key),
-            partOfSpeech: String(e.partOfSpeech || 'söz'),
+            partOfSpeech: String(e.partOfSpeech || 'word'),
             level: lvl,
             tk: String(e.tk || ''),
+            ru: e.ru ? String(e.ru) : undefined,
+            en: e.en ? String(e.en) : undefined,
             transcription: String(e.transcription || ''),
             phoneticGuide: String(e.phoneticGuide || ''),
             exampleEn: String(e.exampleEn || ''),
@@ -261,11 +316,12 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
         body: JSON.stringify({
           tokens: tokensToFill,
           context: targetText.rawText.slice(0, 1200),
+          uiLang: lang,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(String(data?.error || 'Sözleriň terjimesi alynmady.'));
+        throw new Error(String(data?.error || 'Error'));
       }
       const addedGlossary = mapServerGlossary(data.entries);
       if (Object.keys(addedGlossary).length === 0) return targetText;
@@ -287,13 +343,50 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
     }
   };
 
-  // Automatically enrich any saved text in the background when online if any words lack hover translations
   useEffect(() => {
     if (!activeText || !isOnline || missingGlossaryTokens.length === 0) return;
     if (autoFilledTextIdsRef.current.has(activeText.id)) return;
     autoFilledTextIdsRef.current.add(activeText.id);
     void fillMissingTokensForText(activeText, missingGlossaryTokens);
   }, [activeText?.id, isOnline, missingGlossaryTokens.length]);
+
+  // Localize existing text sentences & glossary into TK/RU/EN when online
+  useEffect(() => {
+    if (!activeText || !isOnline) return;
+    if (
+      lang !== 'ru' &&
+      lang !== 'en' &&
+      effectiveMeaningLang !== 'ru' &&
+      effectiveMeaningLang !== 'en'
+    ) {
+      return;
+    }
+    if (localizedTextIdsRef.current.has(activeText.id)) return;
+
+    const glossaryVals = Object.values(activeText.glossary || {});
+    const needsSentences =
+      !activeText.fullTranslation?.trim() ||
+      !activeText.fullTranslationRu?.trim() ||
+      !activeText.fullTranslationEn?.trim() ||
+      activeText.sentences.some((s) => !s.tk?.trim() || !s.ru?.trim());
+    const needsGlossaryLoc = glossaryVals.some(
+      (g) => !g.tk?.trim() || !g.ru?.trim() || !g.en?.trim()
+    );
+
+    if (!needsSentences && !needsGlossaryLoc) return;
+
+    localizedTextIdsRef.current.add(activeText.id);
+    const targetText = activeText;
+
+    void (async () => {
+      try {
+        const updated = await localizeSingleTextOnline(targetText);
+        onUpdateText(updated);
+      } catch {
+        // silent fallback
+      }
+    })();
+  }, [activeText?.id, isOnline, lang, effectiveMeaningLang]);
 
   const handleAnalyzeText = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -304,22 +397,19 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
     setBatchNotice(null);
 
     if (!isOnline) {
-      if (scannedPageImages.length > 0 && cleaned.startsWith('[Skanerlenen PDF')) {
-        setErrorMsg(
-          'Bu PDF skanerlenen surat görnüşinde eken. Ony okatmak üçin online kompýuterde derňäň we JSON geçiriň.'
-        );
+      if (scannedPageImages.length > 0 && cleaned.startsWith('[Scanned')) {
+        setErrorMsg(t.reader.offlineBadge);
         return;
       }
-      const sentences = splitSentencesFallback(cleaned).map((en) => ({
+      const sentences: SentencePair[] = splitSentencesFallback(cleaned).map((en) => ({
         en,
-        tk: 'Offline rejimde goşuldy (terjime üçin online kompýuterde derňäň ýa-da JSON import ediň).',
+        tk: t.reader.offlineBadge,
       }));
       const created: AnalyzedText = {
         id: `t-${Date.now()}`,
-        title: titleInput.trim() || `Offline tekst (${new Date().toLocaleDateString()})`,
+        title: titleInput.trim() || `Offline (${new Date().toLocaleDateString()})`,
         rawText: cleaned,
-        fullTranslation:
-          'Bu tekst offline rejimde goşuldy. Doly türkmençe terjime üçin online kompýuterde derňäp, JSON görnüşinde şu ýere geçiriň.',
+        fullTranslation: t.reader.offlineBadge,
         sentences,
         glossary: {},
         createdAt: Date.now(),
@@ -330,9 +420,7 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
         const { created: newVocabs } = glossaryEntriesToVocabWords(created, words);
         if (newVocabs.length > 0) {
           const addedCount = onAddWordsBatch(newVocabs);
-          setBatchNotice(
-            `Offline sözlükden tapylan ${addedCount} sany täze söz sözlüge goşuldy. Galan sözler üçin online kompýuterde derňäň.`
-          );
+          setBatchNotice(`+${addedCount}`);
         }
       }
       setSelectedTextId(created.id);
@@ -341,6 +429,7 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
       setTitleInput('');
       setPdfFile(null);
       setScannedPageImages([]);
+      setReaderSearch('');
       return;
     }
 
@@ -354,10 +443,11 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
           body: JSON.stringify({
             images: scannedPageImages,
             title: titleInput.trim() || undefined,
+            uiLang: lang,
           }),
         });
         data = await res.json();
-        if (!res.ok) throw new Error(String(data.error || 'PDF sahypasy okalmady.'));
+        if (!res.ok) throw new Error(String(data.error || 'PDF OCR error'));
       } else {
         const res = await fetch('/api/text/analyze', {
           method: 'POST',
@@ -365,10 +455,11 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
           body: JSON.stringify({
             text: cleaned,
             title: titleInput.trim() || undefined,
+            uiLang: lang,
           }),
         });
         data = await res.json();
-        if (!res.ok) throw new Error(String(data.error || 'Tekst derňelip bilinmedi.'));
+        if (!res.ok) throw new Error(String(data.error || 'Text analysis error'));
       }
 
       const finalRaw = String(data.rawText || cleaned);
@@ -376,11 +467,17 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
 
       const created: AnalyzedText = {
         id: `t-${Date.now()}`,
-        title: String(data.title || titleInput.trim() || 'Derňelen tekst'),
+        title: String(data.title || titleInput.trim() || 'Analyzed Text'),
         rawText: finalRaw,
         fullTranslation: String(data.fullTranslation || ''),
+        fullTranslationRu: data.fullTranslationRu
+          ? String(data.fullTranslationRu)
+          : undefined,
+        fullTranslationEn: data.fullTranslationEn
+          ? String(data.fullTranslationEn)
+          : undefined,
         sentences: Array.isArray(data.sentences)
-          ? (data.sentences as Array<{ en: string; tk: string }>)
+          ? (data.sentences as SentencePair[])
           : splitSentencesFallback(finalRaw).map((en) => ({ en, tk: '' })),
         glossary: glossaryMap,
         createdAt: Date.now(),
@@ -392,11 +489,7 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
         const { created: newVocabs } = glossaryEntriesToVocabWords(created, words);
         if (newVocabs.length > 0) {
           const addedCount = onAddWordsBatch(newVocabs);
-          setBatchNotice(
-            `Tekstdäki ${addedCount} sany täze söz awtomatik «Bilmeýän sözlerim» sanawyna goşuldy (öň bar bolan sözler gaýtalanmady).`
-          );
-        } else {
-          setBatchNotice('Tekstdäki ähli sözler eýýäm sözlügiňizde bar eken.');
+          setBatchNotice(`+${addedCount}`);
         }
       }
 
@@ -407,10 +500,9 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
       setPdfFile(null);
       setScannedPageImages([]);
       setInspectedWord(null);
+      setReaderSearch('');
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Tekst derňelende säwlik boldy.'
-      );
+      setErrorMsg(err instanceof Error ? err.message : 'Error');
     } finally {
       setIsAnalyzing(false);
     }
@@ -432,24 +524,16 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
       );
 
       if (newVocabs.length === 0 && untranslatedTokens.length === 0) {
-        setBatchNotice('Bu tekstdäki ähli sözler eýýäm sözlügiňizde bar.');
+        setBatchNotice('0 (OK)');
         return;
       }
 
       const addedCount = newVocabs.length > 0 ? onAddWordsBatch(newVocabs) : 0;
-      if (untranslatedTokens.length > 0 && !isOnline) {
-        setBatchNotice(
-          `${addedCount} sany täze söz goşuldy (öň bar bolan sözler gaýtalanmady). Terjimesi ýok ${untranslatedTokens.length} söz üçin online rejimde synanyşyň.`
-        );
-      } else if (addedCount === 0 && untranslatedTokens.length > 0) {
-        setBatchNotice(
-          `Käbir sözleriň (${untranslatedTokens.length}) terjimesi alynmady — «Terjimesiz sözleri doldur» düwmesini basyp gaýtadan synanyşyň.`
-        );
-      } else {
-        setBatchNotice(
-          `${addedCount} sany täze söz sözlüge goşuldy (öň bar bolan sözler 2-nji gezek goşulmady).`
-        );
-      }
+      setBatchNotice(
+        untranslatedTokens.length > 0
+          ? `+${addedCount} (missing: ${untranslatedTokens.length})`
+          : `+${addedCount}`
+      );
     } finally {
       setIsAddingBatch(false);
     }
@@ -512,32 +596,38 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
     const targetWord = inspectedWord.entry?.lemma || inspectedWord.display;
     const now = Date.now();
 
-    if (inspectedWord.entry && inspectedWord.entry.tk) {
+    if (inspectedWord.entry && (inspectedWord.entry.tk || inspectedWord.entry.ru)) {
       const vocab: VocabWord = {
         id: `w-${targetWord.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${now}`,
         word: targetWord,
-        partOfSpeech: inspectedWord.entry.partOfSpeech || 'söz',
+        partOfSpeech: inspectedWord.entry.partOfSpeech || 'word',
         level: inspectedWord.entry.level || inferHeuristicCefrLevel(targetWord),
-        turkmenTranslation: inspectedWord.entry.tk,
+        turkmenTranslation: inspectedWord.entry.tk || inspectedWord.entry.ru || targetWord,
+        russianTranslation: inspectedWord.entry.ru,
+        englishDefinition: inspectedWord.entry.en,
         otherMeanings: [],
         transcription: inspectedWord.entry.transcription || '',
         phoneticGuide: inspectedWord.entry.phoneticGuide || '',
-        examples: inspectedWord.entry.exampleEn
-          ? [
-              {
-                en: inspectedWord.entry.exampleEn,
-                tk: inspectedWord.entry.exampleTk || '',
-              },
-            ]
-          : [
-              {
-                en: inspectedWord.contextSentence,
-                tk:
-                  activeText?.sentences.find(
-                    (s) => s.en === inspectedWord.contextSentence
-                  )?.tk || '',
-              },
-            ],
+        examples: (() => {
+          const matchedSent = activeText?.sentences.find(
+            (s) => s.en === inspectedWord.contextSentence
+          );
+          return inspectedWord.entry.exampleEn
+            ? [
+                {
+                  en: inspectedWord.entry.exampleEn,
+                  tk: inspectedWord.entry.exampleTk || '',
+                  ru: matchedSent?.ru,
+                },
+              ]
+            : [
+                {
+                  en: inspectedWord.contextSentence,
+                  tk: matchedSent?.tk || '',
+                  ru: matchedSent?.ru,
+                },
+              ];
+        })(),
         status: 'unknown',
         correctCount: 0,
         wrongCount: 0,
@@ -558,6 +648,7 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
           body: JSON.stringify({
             word: targetWord,
             contextSentence: inspectedWord.contextSentence,
+            uiLang: lang,
           }),
         });
         const data = await res.json();
@@ -568,9 +659,11 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
           const vocab: VocabWord = {
             id: `w-${String(data.word || targetWord).toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${now}`,
             word: data.word || targetWord,
-            partOfSpeech: data.partOfSpeech || 'söz',
+            partOfSpeech: data.partOfSpeech || 'word',
             level: lvl,
             turkmenTranslation: data.turkmenTranslation || '',
+            russianTranslation: data.russianTranslation || undefined,
+            englishDefinition: data.englishDefinition || undefined,
             otherMeanings: Array.isArray(data.otherMeanings) ? data.otherMeanings : [],
             transcription: data.transcription || '',
             phoneticGuide: data.phoneticGuide || '',
@@ -592,6 +685,8 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
               partOfSpeech: vocab.partOfSpeech,
               level: vocab.level,
               tk: vocab.turkmenTranslation,
+              ru: vocab.russianTranslation,
+              en: vocab.englishDefinition,
               transcription: vocab.transcription,
               phoneticGuide: vocab.phoneticGuide,
               exampleEn: vocab.examples[0]?.en,
@@ -627,27 +722,63 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
     }
   };
 
+  // Compute clamped fixed position for hover tooltip so it never clips inside overflow-y-auto
+  const hoveredTooltipStyle = useMemo(() => {
+    if (!hoveredWord || typeof window === 'undefined') return undefined;
+    const flipBelow = hoveredWord.top < 110;
+    const clampedLeft = Math.max(110, Math.min(window.innerWidth - 110, hoveredWord.left));
+    return {
+      left: `${clampedLeft}px`,
+      top: flipBelow ? `${hoveredWord.bottom + 8}px` : `${hoveredWord.top - 8}px`,
+      transform: flipBelow ? 'translate(-50%, 0)' : 'translate(-50%, -100%)',
+    };
+  }, [hoveredWord]);
+
   return (
     <section className="mx-auto max-w-7xl space-y-6">
       {/* Top Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
-            PDF Kitap / Tekst Okadyjy we Terjimeçi
+            {t.reader.title}
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            PDF kitaby ýükläň ýa-da tekst goýuň: sözlem-sözlem okadýar, ähli sözleriň terjimesini we aýdylyşyny görkezýär, täze sözleri sözlüge goşýar.
+            {t.reader.subtitle}
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowNewComposer((v) => !v)}
-          className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 transition-colors cursor-pointer dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400 whitespace-nowrap"
-        >
-          <Plus className="h-4 w-4" />
-          <span>{showNewComposer ? 'Okadyja gaýt' : 'Täze PDF / Tekst goş'}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {lang === 'en' && onChangeEnGlossMode && (
+            <div className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/5 px-2 py-1 text-xs">
+              <span className="text-sky-700 dark:text-sky-300 font-medium">
+                {t.topbar.meaningLangLabel}:
+              </span>
+              {(['tk', 'ru', 'en'] as AppLanguage[]).map((opt) => (
+                <button
+                  key={opt}
+                  type="button"
+                  onClick={() => onChangeEnGlossMode(opt)}
+                  className={`rounded px-2 py-0.5 text-[11px] font-bold uppercase cursor-pointer ${
+                    enGlossMode === opt
+                      ? 'bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {opt}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShowNewComposer((v) => !v)}
+            className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 transition-colors cursor-pointer dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400 whitespace-nowrap"
+          >
+            <Plus className="h-4 w-4" />
+            <span>{showNewComposer ? t.reader.backToReader : t.reader.addNewBtn}</span>
+          </button>
+        </div>
       </div>
 
       {batchNotice && (
@@ -660,32 +791,29 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
       {showNewComposer && (
         <form
           onSubmit={handleAnalyzeText}
-          className="rounded-xl border border-slate-200 bg-white p-6 space-y-4 dark:border-slate-800 dark:bg-[#131924]"
+          className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6 space-y-4 dark:border-slate-800 dark:bg-[#131924]"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
-              PDF kitaby saýlaň ýa-da tekst goýuň
+              {t.reader.composerTitle}
             </h2>
             <span className="text-xs text-slate-500 dark:text-slate-400">
-              {isOnline
-                ? 'Online: 100% söz terjimesi, aýdylyşy we CEFR derejesi taýýarlanar'
-                : 'Offline: Sözlemlere bölüp okadar we ýerli sözlükden tapar'}
+              {isOnline ? t.reader.onlineBadge : t.reader.offlineBadge}
             </span>
           </div>
 
-          {/* PDF File Drop / Upload Box */}
           <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-[#0B0F17]/70 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <FileUp className="h-5 w-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 <div>
                   <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
-                    {pdfFile ? pdfFile.name : 'PDF kitap ýa-da faýl ýükle (.pdf)'}
+                    {pdfFile ? pdfFile.name : t.reader.pdfUploadLabel}
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     {pdfTotalPages > 0
-                      ? `Jemi ${pdfTotalPages} sahypa · Saýlanan sahypalaryň teksti çykarylar`
-                      : 'Islendik sahypa aralygyny saýlap teksti awtomat çykaryp bilersiňiz'}
+                      ? `${pdfTotalPages} ${t.reader.pdfPagesInfo}`
+                      : t.reader.pdfDefaultInfo}
                   </p>
                 </div>
               </div>
@@ -696,7 +824,11 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                 disabled={isExtractingPdf}
                 className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#131924] dark:text-slate-100 dark:hover:bg-[#1A2232] cursor-pointer"
               >
-                {isExtractingPdf ? 'Okalýar...' : pdfFile ? 'Başga PDF saýla' : '.pdf saýla'}
+                {isExtractingPdf
+                  ? t.reader.pdfReading
+                  : pdfFile
+                  ? t.reader.pdfChooseOther
+                  : t.reader.pdfChoose}
               </button>
               <input
                 ref={pdfInputRef}
@@ -714,7 +846,7 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
             {pdfFile && pdfTotalPages > 0 && (
               <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-200 dark:border-slate-800 text-xs">
                 <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
-                  <span>Sahypadan:</span>
+                  <span>{t.reader.pageFrom}</span>
                   <input
                     type="number"
                     min={1}
@@ -725,13 +857,17 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                   />
                 </label>
                 <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
-                  <span>Sahypa çenli (iň köp 4 sahypa):</span>
+                  <span>{t.reader.pageTo}</span>
                   <input
                     type="number"
                     min={pdfStartPage}
                     max={pdfTotalPages}
                     value={pdfEndPage}
-                    onChange={(e) => setPdfEndPage(Math.max(pdfStartPage, Number(e.target.value) || pdfStartPage))}
+                    onChange={(e) =>
+                      setPdfEndPage(
+                        Math.max(pdfStartPage, Number(e.target.value) || pdfStartPage)
+                      )
+                    }
                     className="w-16 rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs dark:border-slate-700 dark:bg-[#131924]"
                   />
                 </label>
@@ -741,7 +877,7 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                   onClick={() => void handleExtractPageRange()}
                   className="rounded-md bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950 cursor-pointer"
                 >
-                  {isExtractingPdf ? 'Çykarylýar...' : 'Saýlanan sahypalary al'}
+                  {isExtractingPdf ? t.reader.extracting : t.reader.extractPages}
                 </button>
               </div>
             )}
@@ -751,8 +887,8 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
             type="text"
             value={titleInput}
             onChange={(e) => setTitleInput(e.target.value)}
-            placeholder="Tekst ady ýa-da bölümi (hökmany däl)"
-            className="w-full rounded-lg border border-slate-300 bg-slate-50 px-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+            placeholder={t.reader.titlePlaceholder}
+            className="w-full rounded-lg border border-slate-300 bg-slate-50 px-4 py-2.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
           />
 
           <textarea
@@ -762,8 +898,8 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
               setRawInput(e.target.value);
               if (scannedPageImages.length > 0) setScannedPageImages([]);
             }}
-            placeholder="PDF-den göçüren iňlisçe tekstiňizi şu ýere goýuň ýa-da ýokardan .pdf faýl saýlaň..."
-            className="w-full rounded-lg border border-slate-300 bg-slate-50 px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none leading-relaxed dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+            placeholder={t.reader.textPlaceholder}
+            className="w-full rounded-lg border border-slate-300 bg-slate-50 px-4 py-3 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none leading-relaxed dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
           />
 
           <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer select-none">
@@ -773,9 +909,7 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
               onChange={(e) => setAutoAddVocab(e.target.checked)}
               className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
             />
-            <span>
-              Tekstdäki ähli täze sözleri «Bilmeýän sözlerim» sanawyna awtomatik goş (öň bar bolsa gaýtalamaz)
-            </span>
+            <span>{t.reader.autoAddLabel}</span>
           </label>
 
           {errorMsg && (
@@ -789,7 +923,7 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                 onClick={() => setShowNewComposer(false)}
                 className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-[#1A2232] cursor-pointer"
               >
-                Ýatyr
+                {t.reader.cancel}
               </button>
             )}
             <button
@@ -800,11 +934,11 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
               {isAnalyzing ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Derňelýär we terjime edilýär...</span>
+                  <span>{t.reader.analyzingText}</span>
                 </>
               ) : (
                 <span>
-                  {isOnline ? 'Derňe we Terjime Et' : 'Offline Okat'}
+                  {isOnline ? t.reader.analyzeSubmit : t.reader.offlineSubmit}
                 </span>
               )}
             </button>
@@ -815,20 +949,21 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
       {/* Saved Texts Switcher */}
       {texts.length > 0 && (
         <div className="flex items-center gap-2 overflow-x-auto pb-1">
-          {texts.map((t) => {
-            const active = activeText?.id === t.id;
+          {texts.map((textItem) => {
+            const active = activeText?.id === textItem.id;
             return (
               <button
-                key={t.id}
+                key={textItem.id}
                 type="button"
                 onClick={() => {
                   stopSpeaking();
                   readingFlagRef.current = false;
                   setIsReadingAll(false);
                   setActiveSentenceIdx(null);
-                  setSelectedTextId(t.id);
+                  setSelectedTextId(textItem.id);
                   setInspectedWord(null);
                   setBatchNotice(null);
+                  setReaderSearch('');
                 }}
                 className={`rounded-lg border px-3.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                   active
@@ -836,7 +971,7 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                     : 'border-slate-200 bg-white text-slate-600 hover:text-slate-900 dark:border-slate-800 dark:bg-[#131924] dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >
-                {t.title}
+                {textItem.title}
               </button>
             );
           })}
@@ -848,15 +983,15 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Reader Column */}
           <div className="lg:col-span-8 space-y-6">
-            <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#131924]">
+            <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-[#131924]">
               {/* Reader Controls Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 mb-5 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 mb-4 dark:border-slate-800">
                 <div className="min-w-0">
                   <h2 className="font-display text-xl font-semibold text-slate-900 dark:text-slate-50 truncate">
                     {activeText.title}
                   </h2>
                   <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                    {activeText.sentences.length} sözlem · Islendik sözüň üstüne eltiň (terjime + aýdylyş) ýa-da basyň
+                    {activeText.sentences.length} {t.reader.sentencesCount}
                   </p>
                 </div>
 
@@ -873,12 +1008,12 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                     {isReadingAll ? (
                       <>
                         <Square className="h-3.5 w-3.5 fill-current" />
-                        <span>Duruz</span>
+                        <span>{t.reader.stopAll}</span>
                       </>
                     ) : (
                       <>
                         <Play className="h-3.5 w-3.5 fill-current" />
-                        <span>Ählisini okat</span>
+                        <span>{t.reader.readAll}</span>
                       </>
                     )}
                   </button>
@@ -890,7 +1025,7 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                     }
                     className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-[#1A2232] cursor-pointer"
                   >
-                    {speechRate === 0.95 ? '1.0× Tizlik' : '0.72× Haýal'}
+                    {speechRate === 0.95 ? t.reader.speedNormal : t.reader.speedSlow}
                   </button>
 
                   <button
@@ -903,23 +1038,27 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                     ) : (
                       <Eye className="h-3.5 w-3.5" />
                     )}
-                    <span>Sözlem terjimesi</span>
+                    <span>{t.reader.sentenceTranslationToggle}</span>
                   </button>
 
                   {isOnline && (missingGlossaryTokens.length > 0 || isFillingGlossary) && (
                     <button
                       type="button"
                       disabled={isFillingGlossary}
-                      onClick={() => void fillMissingTokensForText(activeText, missingGlossaryTokens)}
+                      onClick={() =>
+                        void fillMissingTokensForText(activeText, missingGlossaryTokens)
+                      }
                       className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-semibold text-sky-700 hover:bg-sky-500/20 disabled:opacity-60 dark:text-sky-300 cursor-pointer"
                     >
                       {isFillingGlossary ? (
                         <>
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          <span>Sözler terjime edilýär...</span>
+                          <span>{t.reader.fillingMissing}</span>
                         </>
                       ) : (
-                        <span>Terjimesiz sözleri doldur ({missingGlossaryTokens.length})</span>
+                        <span>
+                          {t.reader.fillMissing} ({missingGlossaryTokens.length})
+                        </span>
                       )}
                     </button>
                   )}
@@ -933,70 +1072,122 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                     {isAddingBatch ? (
                       <>
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        <span>Goşulýar...</span>
+                        <span>{t.reader.addingBatch}</span>
                       </>
                     ) : (
                       <>
                         <BookPlus className="h-3.5 w-3.5" />
-                        <span>Ähli täze sözleri goş</span>
+                        <span>{t.reader.addAllNewWords}</span>
                       </>
                     )}
                   </button>
                 </div>
               </div>
 
-              {/* Sentences List with Hover/Click Words */}
-              <div className="space-y-4">
-                {activeText.sentences.map((sentence, sIdx) => {
-                  const isActiveSentence = activeSentenceIdx === sIdx;
-                  const tokens = tokenizeSentence(sentence.en);
-                  return (
-                    <div
-                      key={sIdx}
-                      className={`rounded-lg border p-4 transition-colors ${
-                        isActiveSentence
-                          ? 'border-sky-500/70 bg-sky-500/10'
-                          : 'border-slate-200/80 bg-slate-50/50 dark:border-slate-800/90 dark:bg-[#0B0F17]/50'
-                      }`}
+              {/* Search Input inside Reader */}
+              <div className="mb-4 flex items-center gap-3">
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={readerSearch}
+                    onChange={(e) => setReaderSearch(e.target.value)}
+                    placeholder={t.reader.searchPlaceholder}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50 pl-9 pr-8 py-2 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+                  />
+                  {readerSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setReaderSearch('')}
+                      aria-label={t.reader.clearSearch}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                     >
-                      <div className="flex items-start justify-between gap-3">
-                        <p className="text-base sm:text-[17px] leading-[1.75] text-slate-900 dark:text-slate-100">
-                          {tokens.map((tok, tIdx) => {
-                            if (!tok.isWord) {
-                              return <span key={tIdx}>{tok.raw}</span>;
-                            }
-                            const entry = lookupWord(
-                              tok.cleanKey,
-                              activeText.glossary
-                            );
-                            const isSavedUnknown = words.some(
-                              (w) =>
-                                w.status === 'unknown' &&
-                                (w.word.toLowerCase() === tok.cleanKey ||
-                                  w.word.toLowerCase() ===
-                                    entry?.lemma?.toLowerCase())
-                            );
-                            const isSelected =
-                              inspectedWord?.key === tok.cleanKey;
-                            const isHovered =
-                              hoveredWord?.key === tok.cleanKey &&
-                              hoveredWord?.sentenceIdx === sIdx;
+                      <X className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+                {readerSearch.trim() && (
+                  <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                    {filteredSentences.length} / {activeText.sentences.length}{' '}
+                    {t.reader.sentencesShowing}
+                  </span>
+                )}
+              </div>
 
-                            return (
-                              <span
-                                key={tIdx}
-                                className="relative inline-block"
-                              >
+              {/* Bounded Scrollable Sentences Container (matches VocabularyStudio ergonomics) */}
+              <div
+                onScroll={() => hoveredWord && setHoveredWord(null)}
+                className="max-h-[380px] lg:max-h-[540px] overflow-y-auto pr-1 space-y-4"
+              >
+                {filteredSentences.length === 0 ? (
+                  <div className="rounded-lg border border-slate-200 p-8 text-center dark:border-slate-800">
+                    <p className="text-sm text-slate-600 dark:text-slate-400">
+                      {t.reader.searchNoResults}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setReaderSearch('')}
+                      className="mt-2 text-xs font-semibold text-emerald-600 hover:underline dark:text-emerald-400 cursor-pointer"
+                    >
+                      {t.reader.clearSearch}
+                    </button>
+                  </div>
+                ) : (
+                  filteredSentences.map(({ sentence, origIdx }) => {
+                    const isActiveSentence = activeSentenceIdx === origIdx;
+                    const tokens = tokenizeSentence(sentence.en);
+                    const localizedSentTranslation = getSentenceTranslation(
+                      activeText,
+                      origIdx,
+                      effectiveSentenceLang
+                    );
+
+                    return (
+                      <div
+                        key={origIdx}
+                        className={`rounded-lg border p-4 transition-colors ${
+                          isActiveSentence
+                            ? 'border-sky-500/70 bg-sky-500/10'
+                            : 'border-slate-200/80 bg-slate-50/50 dark:border-slate-800/90 dark:bg-[#0B0F17]/50'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <p className="text-base sm:text-[17px] leading-[1.75] text-slate-900 dark:text-slate-100">
+                            {tokens.map((tok, tIdx) => {
+                              if (!tok.isWord) {
+                                return <span key={tIdx}>{tok.raw}</span>;
+                              }
+                              const entry = lookupWord(
+                                tok.cleanKey,
+                                activeText.glossary
+                              );
+                              const isSavedUnknown = words.some(
+                                (w) =>
+                                  w.status === 'unknown' &&
+                                  (w.word.toLowerCase() === tok.cleanKey ||
+                                    w.word.toLowerCase() ===
+                                      entry?.lemma?.toLowerCase())
+                              );
+                              const isSelected =
+                                inspectedWord?.key === tok.cleanKey;
+
+                              return (
                                 <button
+                                  key={tIdx}
                                   type="button"
-                                  onMouseEnter={() =>
+                                  onMouseEnter={(e) => {
+                                    const rect =
+                                      e.currentTarget.getBoundingClientRect();
                                     setHoveredWord({
                                       key: tok.cleanKey,
                                       display: tok.raw,
                                       entry,
-                                      sentenceIdx: sIdx,
-                                    })
-                                  }
+                                      sentenceIdx: origIdx,
+                                      left: rect.left + rect.width / 2,
+                                      top: rect.top,
+                                      bottom: rect.bottom,
+                                    });
+                                  }}
                                   onMouseLeave={() => setHoveredWord(null)}
                                   onClick={() =>
                                     handleSelectWordInText(
@@ -1005,7 +1196,7 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                                       sentence.en
                                     )
                                   }
-                                  className={`rounded px-0.5 transition-colors cursor-pointer ${
+                                  className={`inline rounded px-0.5 transition-colors cursor-pointer ${
                                     isSelected
                                       ? 'bg-emerald-500/25 text-emerald-700 dark:text-emerald-200 underline decoration-emerald-500'
                                       : isSavedUnknown
@@ -1015,70 +1206,123 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                                 >
                                   {tok.raw}
                                 </button>
+                              );
+                            })}
+                          </p>
 
-                                {/* Rich Hover Tooltip: Translation + Phonetic Pronunciation + IPA */}
-                                {isHovered && (
-                                  <span
-                                    role="tooltip"
-                                    className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-2 -translate-x-1/2 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-lg dark:border-slate-700 dark:bg-[#1A2232]"
-                                  >
-                                    <span className="block font-semibold text-emerald-700 dark:text-emerald-300">
-                                      {entry?.tk || 'Terjimesi tapylmady — basyp goşuň'}
-                                    </span>
-                                    {(entry?.phoneticGuide || entry?.transcription) && (
-                                      <span className="mt-0.5 block text-[11px] text-slate-600 dark:text-slate-300">
-                                        {entry.phoneticGuide && (
-                                          <span className="font-semibold">
-                                            {entry.phoneticGuide}
-                                          </span>
-                                        )}
-                                        {entry.transcription && (
-                                          <span className="ml-1.5 font-mono text-sky-600 dark:text-sky-300">
-                                            {entry.transcription}
-                                          </span>
-                                        )}
-                                      </span>
-                                    )}
-                                  </span>
-                                )}
-                              </span>
-                            );
-                          })}
-                        </p>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleReadSingleSentence(origIdx, sentence.en)
+                            }
+                            aria-label={`${origIdx + 1}`}
+                            className={`shrink-0 rounded-lg p-2 transition-colors cursor-pointer ${
+                              isActiveSentence
+                                ? 'bg-sky-500 text-white'
+                                : 'text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
+                            }`}
+                          >
+                            <Volume2 className="h-4 w-4" />
+                          </button>
+                        </div>
 
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleReadSingleSentence(sIdx, sentence.en)
-                          }
-                          aria-label={`${sIdx + 1}-nji sözlemi okat`}
-                          className={`shrink-0 rounded-lg p-2 transition-colors cursor-pointer ${
-                            isActiveSentence
-                              ? 'bg-sky-500 text-white'
-                              : 'text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
-                          }`}
-                        >
-                          <Volume2 className="h-4 w-4" />
-                        </button>
+                        {showPerSentenceTk &&
+                          effectiveSentenceLang !== 'en' &&
+                          localizedSentTranslation && (
+                            <p className="mt-2 border-t border-slate-200/80 pt-2 text-sm text-slate-600 dark:border-slate-800 dark:text-slate-400 leading-relaxed">
+                              {localizedSentTranslation}
+                            </p>
+                          )}
                       </div>
-
-                      {showPerSentenceTk && sentence.tk && (
-                        <p className="mt-2 border-t border-slate-200/80 pt-2 text-sm text-slate-600 dark:border-slate-800 dark:text-slate-400 leading-relaxed">
-                          {sentence.tk}
-                        </p>
-                      )}
-                    </div>
-                  );
-                })}
+                    );
+                  })
+                )}
               </div>
 
-              {/* Full Turkmen Translation Below */}
+              {/* Mobile Immediate Tapped-Word Quick Inspector (< lg) */}
+              {inspectedWord && (
+                <div className="mt-4 lg:hidden rounded-xl border border-emerald-500/40 bg-emerald-500/5 p-3.5 space-y-2.5 dark:bg-emerald-500/10">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-baseline gap-2 flex-wrap">
+                        <span className="font-display text-lg font-bold text-slate-900 dark:text-slate-50">
+                          {inspectedWord.entry?.lemma || inspectedWord.display}
+                        </span>
+                        {inspectedWord.entry?.transcription && (
+                          <span className="font-mono text-xs text-sky-700 dark:text-sky-300">
+                            {inspectedWord.entry.transcription}
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 text-sm font-semibold text-emerald-700 dark:text-emerald-300">
+                        {inspectedWord.entry
+                          ? getGlossaryMeaning(inspectedWord.entry, effectiveMeaningLang)
+                          : isOnline
+                          ? t.reader.notFoundOnline
+                          : t.reader.notFoundOffline}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          speakEnglish(
+                            inspectedWord.entry?.lemma || inspectedWord.display,
+                            { rate: 0.9 }
+                          )
+                        }
+                        aria-label={t.games.listenBtn}
+                        className="rounded-lg border border-slate-300 bg-white p-2 text-sky-600 dark:border-slate-700 dark:bg-[#131924] dark:text-sky-400 cursor-pointer"
+                      >
+                        <Volume2 className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setInspectedWord(null)}
+                        aria-label={t.reader.cancel}
+                        className="rounded-lg p-2 text-slate-500 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+                  {existingWordStatus ? (
+                    <p className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                      {t.reader.alreadyPrefix}{' '}
+                      <strong>
+                        {existingWordStatus.status === 'known'
+                          ? t.reader.alreadyInKnown
+                          : t.reader.alreadyInUnknown}
+                      </strong>{' '}
+                      {t.reader.alreadySuffix}
+                    </p>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isEnrichingWord || (!inspectedWord.entry && !isOnline)}
+                      onClick={() => void handleAddInspectedToUnknown()}
+                      className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-slate-950 cursor-pointer"
+                    >
+                      {isEnrichingWord ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Plus className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {isEnrichingWord ? t.reader.enriching : t.reader.addToUnknownBtn}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Full Translation Below */}
               <div className="mt-6 border-t border-slate-200 pt-5 dark:border-slate-800">
                 <h3 className="text-xs font-semibold tracking-wide text-slate-500 dark:text-slate-400 mb-2">
-                  Doly türkmençe terjimesi
+                  {t.reader.fullTranslationHeading}
                 </h3>
                 <p className="text-sm sm:text-base leading-relaxed text-slate-800 dark:text-slate-200 whitespace-pre-line">
-                  {activeText.fullTranslation}
+                  {getTextFullTranslation(activeText, effectiveMeaningLang)}
                 </p>
               </div>
 
@@ -1097,8 +1341,8 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                     )}
                     <span>
                       {copiedJson
-                        ? 'Tekst JSON göçürildi'
-                        : 'Teksti JSON göçür (Offline üçin)'}
+                        ? t.reader.copiedTextJson
+                        : t.reader.copyTextJson}
                     </span>
                   </button>
                   <button
@@ -1112,7 +1356,7 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer dark:border-slate-700 dark:text-slate-300 dark:hover:bg-[#1A2232]"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    <span>.json ýükle</span>
+                    <span>{t.reader.downloadJson}</span>
                   </button>
                 </div>
 
@@ -1122,7 +1366,7 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                   className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium text-rose-600 hover:bg-rose-500/10 dark:text-rose-400 cursor-pointer"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  <span>Teksti öçür</span>
+                  <span>{t.reader.deleteText}</span>
                 </button>
               </div>
             </div>
@@ -1131,7 +1375,7 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
           {/* Right Column: Interactive Word Inspector */}
           <aside className="lg:col-span-4 lg:sticky lg:top-20 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#131924]">
             <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100 border-b border-slate-200 pb-3 dark:border-slate-800">
-              Saýlanan söz barada
+              {t.reader.inspectorTitle}
             </h3>
 
             {inspectedWord ? (
@@ -1142,9 +1386,11 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                       {inspectedWord.entry?.lemma || inspectedWord.display}
                     </p>
                     {inspectedWord.display.toLowerCase() !==
-                      (inspectedWord.entry?.lemma || inspectedWord.display).toLowerCase() && (
+                      (
+                        inspectedWord.entry?.lemma || inspectedWord.display
+                      ).toLowerCase() && (
                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                        Tekstdäki görnüşi: {inspectedWord.display}
+                        {t.reader.surfaceForm}: {inspectedWord.display}
                       </p>
                     )}
                     <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
@@ -1167,7 +1413,7 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#1A2232] dark:text-slate-100 cursor-pointer"
                   >
                     <Volume2 className="h-3.5 w-3.5 text-sky-500" />
-                    <span>Diňle</span>
+                    <span>{t.games.listenBtn}</span>
                   </button>
                 </div>
 
@@ -1175,10 +1421,10 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                   <div className="space-y-2.5">
                     <div>
                       <span className="text-xs text-slate-500 dark:text-slate-400">
-                        Türkmençe terjimesi
+                        {t.reader.translationLabel}
                       </span>
                       <p className="text-lg font-semibold text-emerald-700 dark:text-emerald-300">
-                        {inspectedWord.entry.tk}
+                        {getGlossaryMeaning(inspectedWord.entry, effectiveMeaningLang)}
                       </p>
                     </div>
                     <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
@@ -1189,22 +1435,21 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                       )}
                       {inspectedWord.entry.phoneticGuide && (
                         <span className="text-slate-600 dark:text-slate-300">
-                          Okalyşy: <strong>{inspectedWord.entry.phoneticGuide}</strong>
+                          {t.reader.readingGuideLabel}:{' '}
+                          <strong>{inspectedWord.entry.phoneticGuide}</strong>
                         </span>
                       )}
                     </div>
                   </div>
                 ) : (
                   <p className="text-sm text-slate-600 dark:text-slate-400">
-                    {isOnline
-                      ? 'Bu söz tekst sözlügünde tapylmady — aşakdaky düwme bilen online derňäp bilersiňiz.'
-                      : 'Bu söz offline sözlükde ýok. Online kompýuterde teksti derňäp JSON geçiriň.'}
+                    {isOnline ? t.reader.notFoundOnline : t.reader.notFoundOffline}
                   </p>
                 )}
 
                 <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-400">
                   <span className="font-medium text-slate-800 dark:text-slate-200">
-                    Kontekst sözlemi:
+                    {t.reader.contextSentenceLabel}
                   </span>
                   <p className="mt-1 leading-relaxed">
                     {inspectedWord.contextSentence}
@@ -1213,13 +1458,13 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
 
                 {existingWordStatus ? (
                   <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-medium text-emerald-700 dark:text-emerald-300">
-                    Bu söz eýýäm{' '}
+                    {t.reader.alreadyPrefix}{' '}
                     <strong>
                       {existingWordStatus.status === 'known'
-                        ? 'Bilýän sözleriňiziň'
-                        : 'Bilmeýän sözleriňiziň'}
+                        ? t.reader.alreadyInKnown
+                        : t.reader.alreadyInUnknown}
                     </strong>{' '}
-                    sanawynda bar.
+                    {t.reader.alreadySuffix}
                   </div>
                 ) : (
                   <button
@@ -1231,12 +1476,12 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                     {isEnrichingWord ? (
                       <>
                         <Loader2 className="h-4 w-4 animate-spin" />
-                        <span>Derňelýär...</span>
+                        <span>{t.reader.enriching}</span>
                       </>
                     ) : (
                       <>
                         <Plus className="h-4 w-4" />
-                        <span>Bilmeýän sözlerime goş</span>
+                        <span>{t.reader.addToUnknownBtn}</span>
                       </>
                     )}
                   </button>
@@ -1245,14 +1490,43 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
             ) : (
               <div className="py-10 text-center space-y-2">
                 <p className="text-sm text-slate-600 dark:text-slate-300">
-                  Çepdäki tekstden düşünmeýän sözüňize basyň.
+                  {t.reader.emptyInspector1}
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Kursory sözüň üstüne elteniňizde terjimesi we aýdylyşy peýda bolar, basanyňyzda bolsa şu ýerden bilmeýän sözleriňize goşup bilersiňiz.
+                  {t.reader.emptyInspector2}
                 </p>
               </div>
             )}
           </aside>
+        </div>
+      )}
+
+      {/* Fixed Viewport-Clamped Tooltip Portal */}
+      {hoveredWord && hoveredTooltipStyle && (
+        <div
+          role="tooltip"
+          style={hoveredTooltipStyle}
+          className="pointer-events-none fixed z-50 max-w-xs rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-xl dark:border-slate-700 dark:bg-[#1A2232]"
+        >
+          <span className="block font-semibold text-emerald-700 dark:text-emerald-300">
+            {hoveredWord.entry
+              ? getGlossaryMeaning(hoveredWord.entry, effectiveMeaningLang)
+              : t.reader.hoverNoTranslation}
+          </span>
+          {(hoveredWord.entry?.phoneticGuide || hoveredWord.entry?.transcription) && (
+            <span className="mt-0.5 block text-[11px] text-slate-600 dark:text-slate-300">
+              {hoveredWord.entry.phoneticGuide && (
+                <span className="font-semibold">
+                  {hoveredWord.entry.phoneticGuide}
+                </span>
+              )}
+              {hoveredWord.entry.transcription && (
+                <span className="ml-1.5 font-mono text-sky-600 dark:text-sky-300">
+                  {hoveredWord.entry.transcription}
+                </span>
+              )}
+            </span>
+          )}
         </div>
       )}
     </section>

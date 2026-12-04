@@ -1,16 +1,26 @@
 import {
   AnalyzedText,
+  AppLanguage,
   CEFRLevel,
+  DailyTasksState,
   DilciSyncBundle,
   GrammarChallengeAttempt,
   GrammarChallengeTest,
   GrammarProgressData,
   GrammarQuestion,
+  SentencePair,
   StudyTimeData,
+  SyncPreferences,
   TestResultRecord,
+  TopicStatRecord,
   VocabWord,
   WordGlossaryEntry,
 } from '../types';
+import {
+  OFFLINE_EN_GLOSS,
+  OFFLINE_RU_GLOSS,
+  STARTER_TEXT_TRANSLATIONS,
+} from '../i18n/offlineGlosses';
 import {
   OFFLINE_CORE_GLOSSARY,
   STARTER_GRAMMAR_QUESTIONS,
@@ -25,10 +35,15 @@ const KEYS = {
   grammar: 'dilci_grammar_v1',
   history: 'dilci_history_v1',
   theme: 'dilci_theme',
+  language: 'dilci_lang_v1',
   studyTime: 'dilci_study_time_v1',
   grammarProgress: 'dilci_grammar_progress_v1',
   challengeTests: 'dilci_challenge_tests_v1',
   challengeAttempts: 'dilci_challenge_attempts_v1',
+  topicStats: 'dilci_topic_stats_v1',
+  dailyTasks: 'dilci_daily_tasks_v1',
+  enGlossMode: 'dilci_en_gloss_mode_v1',
+  enGamePromptLang: 'dilci_en_game_prompt_lang_v1',
 };
 
 export function toLocalDateKey(ts: number | Date): string {
@@ -68,6 +83,82 @@ function normalizeCefr(val: unknown, fallbackWord = ''): CEFRLevel {
   return inferHeuristicCefrLevel(fallbackWord);
 }
 
+export function enrichWordOfflineTranslations(w: VocabWord): VocabWord {
+  const key = w.word.toLowerCase().trim();
+  const coreEntry = OFFLINE_CORE_GLOSSARY[key];
+  const nextTk = w.turkmenTranslation?.trim() || coreEntry?.tk || w.turkmenTranslation;
+  const nextRu =
+    w.russianTranslation?.trim() ||
+    OFFLINE_RU_GLOSS[key] ||
+    coreEntry?.ru ||
+    undefined;
+  const nextEn =
+    w.englishDefinition?.trim() ||
+    OFFLINE_EN_GLOSS[key] ||
+    coreEntry?.en ||
+    undefined;
+  const nextExamples = Array.isArray(w.examples)
+    ? w.examples.map((ex) => ({
+        en: ex.en,
+        tk: ex.tk || '',
+        ru: ex.ru?.trim() || undefined,
+      }))
+    : [];
+
+  return {
+    ...w,
+    turkmenTranslation: nextTk,
+    russianTranslation: nextRu,
+    englishDefinition: nextEn,
+    examples: nextExamples,
+  };
+}
+
+export function enrichTextOfflineTranslations(text: AnalyzedText): AnalyzedText {
+  const starter = STARTER_TEXT_TRANSLATIONS[text.id];
+  const nextGlossary: Record<string, WordGlossaryEntry> = { ...(text.glossary || {}) };
+
+  for (const [rawKey, entry] of Object.entries(nextGlossary)) {
+    const keyLower = rawKey.toLowerCase().trim();
+    const lemmaLower = (entry.lemma || '').toLowerCase().trim();
+    const core = OFFLINE_CORE_GLOSSARY[keyLower] || OFFLINE_CORE_GLOSSARY[lemmaLower];
+    const ruFallback =
+      entry.ru?.trim() ||
+      OFFLINE_RU_GLOSS[keyLower] ||
+      OFFLINE_RU_GLOSS[lemmaLower] ||
+      core?.ru;
+    const enFallback =
+      entry.en?.trim() ||
+      OFFLINE_EN_GLOSS[keyLower] ||
+      OFFLINE_EN_GLOSS[lemmaLower] ||
+      core?.en;
+    const tkFallback = entry.tk?.trim() || core?.tk || '';
+
+    nextGlossary[rawKey] = {
+      ...entry,
+      tk: tkFallback,
+      ru: ruFallback || undefined,
+      en: enFallback || undefined,
+    };
+  }
+
+  const nextSentences: SentencePair[] = (text.sentences || []).map((s, idx) => ({
+    ...s,
+    tk: s.tk || '',
+    ru: s.ru?.trim() || starter?.ruSentences?.[idx] || undefined,
+  }));
+
+  return {
+    ...text,
+    fullTranslationRu:
+      text.fullTranslationRu?.trim() || starter?.ruFull || undefined,
+    fullTranslationEn:
+      text.fullTranslationEn?.trim() || starter?.enFull || undefined,
+    sentences: nextSentences,
+    glossary: nextGlossary,
+  };
+}
+
 export function loadWords(): VocabWord[] {
   try {
     const raw = localStorage.getItem(KEYS.words);
@@ -77,10 +168,53 @@ export function loadWords(): VocabWord[] {
     }
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return STARTER_WORDS;
-    return parsed.map((w) => ({
-      ...w,
-      level: normalizeCefr(w?.level, String(w?.word ?? '')),
-    }));
+
+    const starterById = new Map(STARTER_WORDS.map((s) => [s.id, s]));
+    const starterByWord = new Map(STARTER_WORDS.map((s) => [s.word.toLowerCase().trim(), s]));
+
+    let changed = false;
+    const hydrated = parsed.map((w) => {
+      const starter =
+        starterById.get(String(w?.id || '')) ||
+        starterByWord.get(String(w?.word || '').toLowerCase().trim());
+      const level = normalizeCefr(w?.level, String(w?.word ?? ''));
+      const baseWord: VocabWord = starter
+        ? {
+            ...w,
+            level,
+            russianTranslation: w?.russianTranslation || starter.russianTranslation,
+            englishDefinition: w?.englishDefinition || starter.englishDefinition,
+            examples: (Array.isArray(w?.examples) && w.examples.length > 0
+              ? w.examples
+              : starter.examples
+            ).map((ex: { en?: string; tk?: string; ru?: string }, idx: number) => ({
+              en: ex?.en || starter.examples[idx]?.en || '',
+              tk: ex?.tk || starter.examples[idx]?.tk || '',
+              ru: ex?.ru || starter.examples[idx]?.ru,
+            })),
+          }
+        : { ...w, level };
+
+      const enriched = enrichWordOfflineTranslations(baseWord);
+      if (
+        enriched.russianTranslation !== w?.russianTranslation ||
+        enriched.englishDefinition !== w?.englishDefinition ||
+        enriched.examples.some((ex, idx) => ex.ru !== w?.examples?.[idx]?.ru)
+      ) {
+        changed = true;
+      }
+      return enriched;
+    });
+
+    if (changed) {
+      try {
+        localStorage.setItem(KEYS.words, JSON.stringify(hydrated));
+      } catch {
+        // ignore quota errors
+      }
+    }
+
+    return hydrated;
   } catch {
     return STARTER_WORDS;
   }
@@ -98,7 +232,55 @@ export function loadTexts(): AnalyzedText[] {
       return STARTER_TEXTS;
     }
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : STARTER_TEXTS;
+    if (!Array.isArray(parsed)) return STARTER_TEXTS;
+
+    const starterById = new Map(STARTER_TEXTS.map((t) => [t.id, t]));
+    let changed = false;
+
+    const hydrated = parsed.map((t: AnalyzedText) => {
+      const starter = starterById.get(t.id);
+      const baseText: AnalyzedText = starter
+        ? {
+            ...t,
+            fullTranslationRu: t.fullTranslationRu || starter.fullTranslationRu,
+            fullTranslationEn: t.fullTranslationEn || starter.fullTranslationEn,
+            sentences: (t.sentences || []).map((s, idx) => ({
+              ...s,
+              ru: s.ru || starter.sentences[idx]?.ru,
+            })),
+            glossary: (() => {
+              const gMap = { ...(t.glossary || {}) };
+              for (const [k, sEntry] of Object.entries(starter.glossary || {})) {
+                const cur = gMap[k];
+                gMap[k] = cur
+                  ? { ...cur, ru: cur.ru || sEntry.ru, en: cur.en || sEntry.en }
+                  : sEntry;
+              }
+              return gMap;
+            })(),
+          }
+        : t;
+
+      const enriched = enrichTextOfflineTranslations(baseText);
+      if (
+        enriched.fullTranslationRu !== t.fullTranslationRu ||
+        enriched.fullTranslationEn !== t.fullTranslationEn ||
+        enriched.sentences.some((s, idx) => s.ru !== t.sentences?.[idx]?.ru)
+      ) {
+        changed = true;
+      }
+      return enriched;
+    });
+
+    if (changed) {
+      try {
+        localStorage.setItem(KEYS.texts, JSON.stringify(hydrated));
+      } catch {
+        // ignore quota errors
+      }
+    }
+
+    return hydrated;
   } catch {
     return STARTER_TEXTS;
   }
@@ -139,6 +321,25 @@ export function loadHistory(): TestResultRecord[] {
 
 export function saveHistory(records: TestResultRecord[]): void {
   localStorage.setItem(KEYS.history, JSON.stringify(records));
+}
+
+export function mergeTestHistory(
+  current: TestResultRecord[],
+  incoming?: TestResultRecord[]
+): TestResultRecord[] {
+  if (!incoming || incoming.length === 0) return current;
+  const byId = new Map<string, TestResultRecord>();
+  for (const r of current) {
+    if (r?.id) byId.set(r.id, r);
+  }
+  for (const r of incoming) {
+    if (r?.id && !byId.has(r.id)) {
+      byId.set(r.id, r);
+    }
+  }
+  return Array.from(byId.values())
+    .sort((a, b) => b.timestamp - a.timestamp)
+    .slice(0, 120);
 }
 
 export function loadStudyTime(): StudyTimeData {
@@ -311,6 +512,167 @@ export function saveTheme(theme: 'dark' | 'light'): void {
   }
 }
 
+export function loadLanguage(): AppLanguage {
+  try {
+    const saved = localStorage.getItem(KEYS.language);
+    if (saved === 'ru' || saved === 'en' || saved === 'tk') return saved;
+    return 'tk';
+  } catch {
+    return 'tk';
+  }
+}
+
+export function saveLanguage(lang: AppLanguage): void {
+  try {
+    localStorage.setItem(KEYS.language, lang);
+    document.documentElement.lang = lang;
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function loadEnGlossMode(): AppLanguage {
+  try {
+    const saved = localStorage.getItem(KEYS.enGlossMode);
+    if (saved === 'tk' || saved === 'ru' || saved === 'en') return saved;
+    return 'tk';
+  } catch {
+    return 'tk';
+  }
+}
+
+export function saveEnGlossMode(mode: AppLanguage): void {
+  try {
+    localStorage.setItem(KEYS.enGlossMode, mode);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function loadEnGamePromptLang(): 'tk' | 'ru' {
+  try {
+    const saved = localStorage.getItem(KEYS.enGamePromptLang);
+    if (saved === 'ru' || saved === 'tk') return saved;
+    return 'tk';
+  } catch {
+    return 'tk';
+  }
+}
+
+export function saveEnGamePromptLang(lang: 'tk' | 'ru'): void {
+  try {
+    localStorage.setItem(KEYS.enGamePromptLang, lang);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function loadTopicStats(): Record<string, TopicStatRecord> {
+  try {
+    const raw = localStorage.getItem(KEYS.topicStats);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveTopicStats(stats: Record<string, TopicStatRecord>): void {
+  localStorage.setItem(KEYS.topicStats, JSON.stringify(stats));
+}
+
+export function mergeTopicStats(
+  current: Record<string, TopicStatRecord>,
+  incoming?: Record<string, TopicStatRecord>
+): Record<string, TopicStatRecord> {
+  if (!incoming) return current;
+  const merged: Record<string, TopicStatRecord> = { ...current };
+  for (const [k, rec] of Object.entries(incoming)) {
+    if (!rec || typeof rec !== 'object') continue;
+    const prev = merged[k];
+    if (!prev || rec.lastTestedAt > prev.lastTestedAt) {
+      merged[k] = {
+        ...rec,
+        attempts: Math.max(prev?.attempts ?? 0, rec.attempts || 0),
+        bestPct: Math.max(prev?.bestPct ?? 0, rec.bestPct || 0),
+      };
+    }
+  }
+  return merged;
+}
+
+export function createFreshDailyTasksState(
+  dateKey: string,
+  completedDaysCount = 0
+): DailyTasksState {
+  return {
+    dateKey,
+    unlockedStageIndex: 0,
+    stageProgress: {},
+    completedDaysCount,
+  };
+}
+
+export function loadDailyTasksState(): DailyTasksState {
+  const today = toLocalDateKey(new Date());
+  try {
+    const raw = localStorage.getItem(KEYS.dailyTasks);
+    if (!raw) return createFreshDailyTasksState(today, 0);
+    const parsed = JSON.parse(raw) as Partial<DailyTasksState>;
+    if (!parsed || typeof parsed !== 'object') {
+      return createFreshDailyTasksState(today, 0);
+    }
+    if (parsed.dateKey !== today) {
+      // New day: preserve completedDaysCount and reset today's sequential stages
+      const fresh = createFreshDailyTasksState(today, parsed.completedDaysCount || 0);
+      localStorage.setItem(KEYS.dailyTasks, JSON.stringify(fresh));
+      return fresh;
+    }
+    return {
+      dateKey: parsed.dateKey || today,
+      unlockedStageIndex: typeof parsed.unlockedStageIndex === 'number' ? parsed.unlockedStageIndex : 0,
+      stageProgress:
+        parsed.stageProgress && typeof parsed.stageProgress === 'object'
+          ? parsed.stageProgress
+          : {},
+      completedDaysCount: typeof parsed.completedDaysCount === 'number' ? parsed.completedDaysCount : 0,
+    };
+  } catch {
+    return createFreshDailyTasksState(today, 0);
+  }
+}
+
+export function saveDailyTasksState(state: DailyTasksState): void {
+  localStorage.setItem(KEYS.dailyTasks, JSON.stringify(state));
+}
+
+export function mergeDailyTasksState(
+  current: DailyTasksState,
+  incoming?: DailyTasksState
+): DailyTasksState {
+  if (!incoming) return current;
+  if (incoming.dateKey !== current.dateKey) {
+    return {
+      ...current,
+      completedDaysCount: Math.max(current.completedDaysCount, incoming.completedDaysCount || 0),
+    };
+  }
+  const mergedProgress = { ...current.stageProgress };
+  for (const [k, v] of Object.entries(incoming.stageProgress || {})) {
+    const prev = mergedProgress[k];
+    if (!prev || v.bestPct > prev.bestPct || (v.passed && !prev.passed)) {
+      mergedProgress[k] = v;
+    }
+  }
+  return {
+    dateKey: current.dateKey,
+    unlockedStageIndex: Math.max(current.unlockedStageIndex, incoming.unlockedStageIndex || 0),
+    stageProgress: mergedProgress,
+    completedDaysCount: Math.max(current.completedDaysCount, incoming.completedDaysCount || 0),
+  };
+}
+
 export function normalizePdfText(input: string): string {
   return input
     .replace(/\r\n/g, '\n')
@@ -424,6 +786,8 @@ export function resolveGlossaryEntry(
     partOfSpeech: w.partOfSpeech,
     level: w.level,
     tk: w.turkmenTranslation,
+    ru: w.russianTranslation,
+    en: w.englishDefinition,
     transcription: w.transcription,
     phoneticGuide: w.phoneticGuide,
     exampleEn: w.examples[0]?.en,
@@ -514,9 +878,9 @@ export function glossaryEntriesToVocabWords(
     });
 
     const examples = entry.exampleEn
-      ? [{ en: entry.exampleEn, tk: entry.exampleTk || '' }]
+      ? [{ en: entry.exampleEn, tk: entry.exampleTk || '', ru: matchingSentence?.ru }]
       : matchingSentence
-      ? [{ en: matchingSentence.en, tk: matchingSentence.tk }]
+      ? [{ en: matchingSentence.en, tk: matchingSentence.tk, ru: matchingSentence.ru }]
       : [];
 
     addedInBatch.add(lowerCandidate);
@@ -527,6 +891,8 @@ export function glossaryEntriesToVocabWords(
       partOfSpeech: entry.partOfSpeech || 'söz',
       level: normalizeCefr(entry.level, candidate),
       turkmenTranslation: entry.tk.trim(),
+      russianTranslation: entry.ru?.trim() || undefined,
+      englishDefinition: entry.en?.trim() || undefined,
       otherMeanings: [],
       transcription: entry.transcription || '',
       phoneticGuide: entry.phoneticGuide || '',
@@ -550,20 +916,35 @@ export function buildSyncBundle(options: {
   grammarQuestions?: GrammarQuestion[];
   challengeTests?: GrammarChallengeTest[];
   challengeAttempts?: GrammarChallengeAttempt[];
+  testHistory?: TestResultRecord[];
   studyTime?: StudyTimeData;
   grammarProgress?: GrammarProgressData;
+  topicStats?: Record<string, TopicStatRecord>;
+  dailyTasks?: DailyTasksState;
+  preferences?: SyncPreferences;
 }): DilciSyncBundle {
+  const enrichedWords = options.words
+    ? options.words.map((w) => enrichWordOfflineTranslations(w))
+    : undefined;
+  const enrichedTexts = options.texts
+    ? options.texts.map((t) => enrichTextOfflineTranslations(t))
+    : undefined;
+
   return {
-    dilciSync: 1,
+    dilciSync: 2,
     type: options.type,
     exportedAt: new Date().toISOString(),
-    ...(options.words ? { words: options.words } : {}),
-    ...(options.texts ? { texts: options.texts } : {}),
+    ...(enrichedWords ? { words: enrichedWords } : {}),
+    ...(enrichedTexts ? { texts: enrichedTexts } : {}),
     ...(options.grammarQuestions ? { grammarQuestions: options.grammarQuestions } : {}),
     ...(options.challengeTests ? { challengeTests: options.challengeTests } : {}),
     ...(options.challengeAttempts ? { challengeAttempts: options.challengeAttempts } : {}),
+    ...(options.testHistory ? { testHistory: options.testHistory } : {}),
     ...(options.studyTime ? { studyTime: options.studyTime } : {}),
     ...(options.grammarProgress ? { grammarProgress: options.grammarProgress } : {}),
+    ...(options.topicStats ? { topicStats: options.topicStats } : {}),
+    ...(options.dailyTasks ? { dailyTasks: options.dailyTasks } : {}),
+    ...(options.preferences ? { preferences: options.preferences } : {}),
   };
 }
 
@@ -584,12 +965,14 @@ function normalizeImportedWord(raw: Partial<VocabWord>): VocabWord | null {
   const wordStr = String(raw.word ?? '').trim();
   if (!wordStr) return null;
   const now = Date.now();
-  return {
+  const base: VocabWord = {
     id: raw.id || `w-${wordStr.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${now}`,
     word: wordStr,
     partOfSpeech: raw.partOfSpeech || 'söz',
     level: normalizeCefr(raw.level, wordStr),
     turkmenTranslation: raw.turkmenTranslation || '',
+    russianTranslation: raw.russianTranslation || undefined,
+    englishDefinition: raw.englishDefinition || undefined,
     otherMeanings: Array.isArray(raw.otherMeanings) ? raw.otherMeanings : [],
     transcription: raw.transcription || '',
     phoneticGuide: raw.phoneticGuide || '',
@@ -603,37 +986,96 @@ function normalizeImportedWord(raw: Partial<VocabWord>): VocabWord | null {
     updatedAt: now,
     source: 'imported',
   };
+  return enrichWordOfflineTranslations(base);
 }
 
 function normalizeImportedText(raw: Partial<AnalyzedText>): AnalyzedText | null {
   if (!raw.rawText || !Array.isArray(raw.sentences)) return null;
   const now = Date.now();
-  return {
+  const base: AnalyzedText = {
     id: raw.id || `t-${now}`,
     title: raw.title || 'Import edilen tekst',
     rawText: raw.rawText,
     fullTranslation: raw.fullTranslation || '',
+    fullTranslationRu: raw.fullTranslationRu || undefined,
+    fullTranslationEn: raw.fullTranslationEn || undefined,
     sentences: raw.sentences,
     glossary: raw.glossary && typeof raw.glossary === 'object' ? raw.glossary : {},
     createdAt: raw.createdAt || now,
     source: 'imported',
   };
+  return enrichTextOfflineTranslations(base);
+}
+
+function mergeTwoTexts(existing: AnalyzedText, incoming: AnalyzedText): AnalyzedText {
+  const mergedSentences: SentencePair[] = (
+    incoming.sentences.length >= existing.sentences.length
+      ? incoming.sentences
+      : existing.sentences
+  ).map((s, idx) => {
+    const a = existing.sentences[idx];
+    const b = incoming.sentences[idx];
+    return {
+      en: b?.en || a?.en || s.en,
+      tk: b?.tk || a?.tk || '',
+      ru: b?.ru || a?.ru || undefined,
+    };
+  });
+
+  const mergedGlossary: Record<string, WordGlossaryEntry> = { ...(existing.glossary || {}) };
+  for (const [key, incEntry] of Object.entries(incoming.glossary || {})) {
+    const cur = mergedGlossary[key];
+    if (!cur) {
+      mergedGlossary[key] = incEntry;
+    } else {
+      mergedGlossary[key] = {
+        ...cur,
+        ...incEntry,
+        tk: incEntry.tk || cur.tk,
+        ru: incEntry.ru || cur.ru,
+        en: incEntry.en || cur.en,
+        transcription: incEntry.transcription || cur.transcription,
+        phoneticGuide: incEntry.phoneticGuide || cur.phoneticGuide,
+        exampleEn: incEntry.exampleEn || cur.exampleEn,
+        exampleTk: incEntry.exampleTk || cur.exampleTk,
+      };
+    }
+  }
+
+  return enrichTextOfflineTranslations({
+    ...existing,
+    ...incoming,
+    id: existing.id,
+    title: incoming.title || existing.title,
+    fullTranslation: incoming.fullTranslation || existing.fullTranslation,
+    fullTranslationRu: incoming.fullTranslationRu || existing.fullTranslationRu,
+    fullTranslationEn: incoming.fullTranslationEn || existing.fullTranslationEn,
+    sentences: mergedSentences,
+    glossary: mergedGlossary,
+    createdAt: existing.createdAt || incoming.createdAt,
+  });
 }
 
 export interface SyncImportSummary {
   addedWords: number;
   updatedWords: number;
   addedTexts: number;
+  updatedTexts: number;
   addedGrammar: number;
   addedChallengeTests: number;
   addedChallengeAttempts: number;
+  addedHistory: number;
   nextWords: VocabWord[];
   nextTexts: AnalyzedText[];
   nextGrammar: GrammarQuestion[];
   nextChallengeTests: GrammarChallengeTest[];
   nextChallengeAttempts: GrammarChallengeAttempt[];
+  importedHistory?: TestResultRecord[];
   importedStudyTime?: StudyTimeData;
   importedGrammarProgress?: GrammarProgressData;
+  importedTopicStats?: Record<string, TopicStatRecord>;
+  importedDailyTasks?: DailyTasksState;
+  importedPreferences?: SyncPreferences;
 }
 
 export function parseAndMergeSyncJson(
@@ -651,8 +1093,12 @@ export function parseAndMergeSyncJson(
   let incomingGrammar: GrammarQuestion[] = [];
   let incomingChallengeTests: GrammarChallengeTest[] = [];
   let incomingChallengeAttempts: GrammarChallengeAttempt[] = [];
+  let incomingHistory: TestResultRecord[] = [];
   let importedStudyTime: StudyTimeData | undefined;
   let importedGrammarProgress: GrammarProgressData | undefined;
+  let importedTopicStats: Record<string, TopicStatRecord> | undefined;
+  let importedDailyTasks: DailyTasksState | undefined;
+  let importedPreferences: SyncPreferences | undefined;
 
   if (Array.isArray(parsed)) {
     for (const item of parsed) {
@@ -694,11 +1140,31 @@ export function parseAndMergeSyncJson(
           Boolean(a && typeof a === 'object' && 'testId' in a && 'scorePoints' in a)
       );
     }
+    const rawHistory = Array.isArray(parsed.testHistory)
+      ? parsed.testHistory
+      : Array.isArray(parsed.history)
+      ? parsed.history
+      : [];
+    if (rawHistory.length > 0) {
+      incomingHistory = rawHistory.filter(
+        (r: unknown): r is TestResultRecord =>
+          Boolean(r && typeof r === 'object' && 'id' in r && 'gameType' in r)
+      );
+    }
     if (parsed.studyTime && typeof parsed.studyTime.totalSeconds === 'number') {
       importedStudyTime = parsed.studyTime;
     }
     if (parsed.grammarProgress && Array.isArray(parsed.grammarProgress.completedUnits)) {
       importedGrammarProgress = parsed.grammarProgress;
+    }
+    if (parsed.topicStats && typeof parsed.topicStats === 'object') {
+      importedTopicStats = parsed.topicStats;
+    }
+    if (parsed.dailyTasks && typeof parsed.dailyTasks === 'object' && parsed.dailyTasks.dateKey) {
+      importedDailyTasks = parsed.dailyTasks;
+    }
+    if (parsed.preferences && typeof parsed.preferences === 'object') {
+      importedPreferences = parsed.preferences as SyncPreferences;
     }
     if (!incomingWords.length && 'word' in parsed && 'turkmenTranslation' in parsed) {
       const w = normalizeImportedWord(parsed);
@@ -719,13 +1185,17 @@ export function parseAndMergeSyncJson(
     !incomingGrammar.length &&
     !incomingChallengeTests.length &&
     !incomingChallengeAttempts.length &&
+    !incomingHistory.length &&
     !importedStudyTime &&
-    !importedGrammarProgress
+    !importedGrammarProgress &&
+    !importedTopicStats &&
+    !importedDailyTasks &&
+    !importedPreferences
   ) {
     throw new Error('JSON içinde goşar ýaly söz, tekst ýa-da grammatika maglumaty tapylmady.');
   }
 
-  // Merge words (case-insensitive deduplication by word)
+  // Merge words (case-insensitive deduplication by word, preserving TK/RU/EN examples)
   const wordMap = new Map<string, VocabWord>();
   for (const w of currentWords) {
     wordMap.set(w.word.toLowerCase(), w);
@@ -737,16 +1207,27 @@ export function parseAndMergeSyncJson(
     const key = inc.word.toLowerCase();
     const existing = wordMap.get(key);
     if (existing) {
+      const mergedExamples = (
+        inc.examples.length >= existing.examples.length ? inc.examples : existing.examples
+      ).map((ex, idx) => ({
+        en: inc.examples[idx]?.en || existing.examples[idx]?.en || ex.en,
+        tk: inc.examples[idx]?.tk || existing.examples[idx]?.tk || ex.tk || '',
+        ru: inc.examples[idx]?.ru || existing.examples[idx]?.ru || ex.ru || undefined,
+      }));
       wordMap.set(key, {
         ...existing,
         level: inc.level || existing.level,
         turkmenTranslation: inc.turkmenTranslation || existing.turkmenTranslation,
+        russianTranslation: inc.russianTranslation || existing.russianTranslation,
+        englishDefinition: inc.englishDefinition || existing.englishDefinition,
         otherMeanings: inc.otherMeanings.length ? inc.otherMeanings : existing.otherMeanings,
         transcription: inc.transcription || existing.transcription,
         phoneticGuide: inc.phoneticGuide || existing.phoneticGuide,
         pronunciationNote: inc.pronunciationNote || existing.pronunciationNote,
-        examples: inc.examples.length ? inc.examples : existing.examples,
+        examples: mergedExamples,
         partOfSpeech: inc.partOfSpeech || existing.partOfSpeech,
+        correctCount: Math.max(existing.correctCount || 0, inc.correctCount || 0),
+        wrongCount: Math.max(existing.wrongCount || 0, inc.wrongCount || 0),
         updatedAt: Date.now(),
       });
       updatedWords++;
@@ -756,30 +1237,45 @@ export function parseAndMergeSyncJson(
     }
   }
 
-  // Merge texts (deduplicate by rawText trimmed)
+  // Merge texts (deduplicate by rawText trimmed, combining translations & glossaries)
   const textMap = new Map<string, AnalyzedText>();
   for (const t of currentTexts) {
     textMap.set(t.rawText.trim(), t);
   }
   let addedTexts = 0;
+  let updatedTexts = 0;
   for (const inc of incomingTexts) {
     const key = inc.rawText.trim();
-    if (!textMap.has(key)) {
+    const existing = textMap.get(key);
+    if (existing) {
+      textMap.set(key, mergeTwoTexts(existing, inc));
+      updatedTexts++;
+    } else {
+      textMap.set(key, inc);
       addedTexts++;
     }
-    textMap.set(key, inc);
   }
 
-  // Merge grammar questions
+  // Merge grammar questions (preserving RU/EN fields too)
   const grammarMap = new Map<string, GrammarQuestion>();
   for (const g of currentGrammar) {
     grammarMap.set(g.promptTk.trim(), g);
   }
   let addedGrammar = 0;
   for (const g of incomingGrammar) {
-    if (g.promptTk && !grammarMap.has(g.promptTk.trim())) {
-      grammarMap.set(g.promptTk.trim(), { ...g, id: g.id || `g-${Date.now()}-${addedGrammar}` });
+    if (!g.promptTk) continue;
+    const key = g.promptTk.trim();
+    const existing = grammarMap.get(key);
+    if (!existing) {
+      grammarMap.set(key, { ...g, id: g.id || `g-${Date.now()}-${addedGrammar}` });
       addedGrammar++;
+    } else {
+      grammarMap.set(key, {
+        ...existing,
+        promptRu: g.promptRu || existing.promptRu,
+        explanationRu: g.explanationRu || existing.explanationRu,
+        explanationEn: g.explanationEn || existing.explanationEn,
+      });
     }
   }
 
@@ -820,15 +1316,21 @@ export function parseAndMergeSyncJson(
     addedWords,
     updatedWords,
     addedTexts,
+    updatedTexts,
     addedGrammar,
     addedChallengeTests,
     addedChallengeAttempts,
+    addedHistory: incomingHistory.length,
     nextWords: Array.from(wordMap.values()).sort((a, b) => b.createdAt - a.createdAt),
     nextTexts: Array.from(textMap.values()).sort((a, b) => b.createdAt - a.createdAt),
     nextGrammar: Array.from(grammarMap.values()),
     nextChallengeTests,
     nextChallengeAttempts,
+    importedHistory: incomingHistory.length > 0 ? incomingHistory : undefined,
     importedStudyTime,
     importedGrammarProgress,
+    importedTopicStats,
+    importedDailyTasks,
+    importedPreferences,
   };
 }

@@ -8,8 +8,14 @@
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
   }
 
+  html {
+    overflow-x: hidden;
+    -webkit-tap-highlight-color: transparent;
+  }
+
   body {
     font-family: var(--font-sans);
+    overflow-x: hidden;
   }
 
   h1, h2, h3, .font-display {

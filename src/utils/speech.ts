@@ -56,6 +56,9 @@ export function speakSentencesSequentially(
   sentences: string[],
   options: {
     rate?: number;
+    startIndex?: number;
+    pauseBetweenMs?: number;
+    getRate?: () => number;
     onSentenceStart: (index: number) => void;
     onComplete: () => void;
     shouldContinue: () => boolean;
@@ -83,15 +86,24 @@ export function speakSentencesSequentially(
     options.onSentenceStart(idx);
     const utterance = new SpeechSynthesisUtterance(line);
     utterance.lang = 'en-US';
-    utterance.rate = options.rate ?? 0.95;
+    utterance.rate = options.getRate ? options.getRate() : (options.rate ?? 0.95);
     const voice = getEnglishVoice();
     if (voice) utterance.voice = voice;
 
     utterance.onend = () => {
-      if (options.shouldContinue()) {
-        playIndex(idx + 1);
-      } else {
+      if (!options.shouldContinue()) {
         options.onComplete();
+        return;
+      }
+      const pause = options.pauseBetweenMs ?? 0;
+      if (pause > 0 && idx + 1 < sentences.length) {
+        setTimeout(() => {
+          if (options.shouldContinue()) {
+            playIndex(idx + 1);
+          }
+        }, pause);
+      } else {
+        playIndex(idx + 1);
       }
     };
     utterance.onerror = () => {
@@ -101,5 +113,5 @@ export function speakSentencesSequentially(
     window.speechSynthesis.speak(utterance);
   };
 
-  playIndex(0);
+  playIndex(Math.max(0, options.startIndex ?? 0));
 }
