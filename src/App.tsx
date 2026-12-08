@@ -1,41 +1,66 @@
 import { useEffect, useRef, useState } from 'react';
-import { Clock, FileJson, Wifi, WifiOff } from 'lucide-react';
+import { Bot, Clock, Download, FileJson, Loader2, Wifi, WifiOff } from 'lucide-react';
 import { DailyTasksStudio } from './components/DailyTasksStudio';
+import { ExamsStudio } from './components/ExamsStudio';
 import { GamesStudio } from './components/GamesStudio';
 import { GrammarStudio } from './components/GrammarStudio';
 import { Header } from './components/Header';
+import { HomeDashboard } from './components/HomeDashboard';
 import { JsonSyncPanel } from './components/JsonSyncPanel';
+import { ListeningStudio } from './components/ListeningStudio';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { SpeakingStudio } from './components/SpeakingStudio';
 import { StatsView } from './components/StatsView';
 import { TextReaderStudio } from './components/TextReaderStudio';
 import { VocabularyStudio } from './components/VocabularyStudio';
+import { WritingStudio } from './components/WritingStudio';
 import { DailyTaskStage } from './data/dailyTasksCurriculum';
 import { LevelExamSpec } from './data/grammarCurriculum';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { resolveGamePromptLang, resolveWordGlossLang } from './i18n/offlineGlosses';
 import { formatDuration, getT } from './i18n/translations';
 import {
+  AdaptiveState,
   AnalyzedText,
   AppLanguage,
+  BackupSnapshot,
+  CefrExamAttempt,
+  CefrExamPaper,
   DailyTasksState,
   DailyTaskStageProgress,
   GrammarChallengeAttempt,
   GrammarChallengeTest,
   GrammarProgressData,
   GrammarQuestion,
+  ListeningItem,
+  MistakeCategory,
+  MistakeRecord,
+  OllamaConfig,
+  ReadingSpeedRecord,
   StudyTimeData,
   SyncPreferences,
   TabId,
   TestResultRecord,
+  ToeflAttemptRecord,
   TopicStatRecord,
   VocabWord,
   WordStatus,
+  WritingSubmission,
 } from './types';
+import { classifyMistakeCategory } from './utils/adaptiveEngine';
+import { canUseAiClient, refreshAiCapability } from './utils/aiFetch';
 import {
+  fetchImagesForMissingWordsOnline,
   localizeTextsListOnline,
   localizeWordsListOnline,
 } from './utils/localizeSync';
 import {
+  buildSyncBundle,
+  downloadJsonFile,
+  loadAdaptiveState,
+  loadBackupSnapshots,
+  loadCefrExamAttempts,
+  loadCefrExamPapers,
   loadChallengeAttempts,
   loadChallengeTests,
   loadDailyTasksState,
@@ -45,16 +70,27 @@ import {
   loadGrammarQuestions,
   loadHistory,
   loadLanguage,
+  loadListeningItems,
+  loadMistakes,
+  loadOllamaConfig,
+  loadReadingSpeedLogs,
   loadStudyTime,
   loadTexts,
   loadTheme,
+  loadToeflAttempts,
   loadTopicStats,
   loadWords,
+  loadWritingSubmissions,
   mergeDailyTasksState,
   mergeGrammarProgressData,
+  mergeMistakes,
   mergeStudyTimeData,
   mergeTestHistory,
   mergeTopicStats,
+  saveAdaptiveState,
+  saveBackupSnapshots,
+  saveCefrExamAttempts,
+  saveCefrExamPapers,
   saveChallengeAttempts,
   saveChallengeTests,
   saveDailyTasksState,
@@ -64,13 +100,20 @@ import {
   saveGrammarQuestions,
   saveHistory,
   saveLanguage,
+  saveListeningItems,
+  saveMistakes,
+  saveOllamaConfig,
+  saveReadingSpeedLogs,
   saveStudyTime,
   saveTexts,
   saveTheme,
+  saveToeflAttempts,
   saveTopicStats,
   saveWords,
+  saveWritingSubmissions,
   toLocalDateKey,
 } from './utils/storage';
+import { loadWordImagesFromIdb } from './utils/wordImageStore';
 
 const LANGUAGES: { code: AppLanguage; label: string }[] = [
   { code: 'tk', label: 'TK' },
@@ -79,14 +122,19 @@ const LANGUAGES: { code: AppLanguage; label: string }[] = [
 ];
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<TabId>('vocabulary');
+  const [activeTab, setActiveTab] = useState<TabId>('home');
   const [theme, setTheme] = useState<'dark' | 'light'>(() => loadTheme());
   const [language, setLanguage] = useState<AppLanguage>(() => loadLanguage());
   const [enGlossMode, setEnGlossMode] = useState<AppLanguage>(() => loadEnGlossMode());
   const [enGamePromptLang, setEnGamePromptLang] = useState<'tk' | 'ru'>(() =>
     loadEnGamePromptLang()
   );
+  const [ollamaConfig, setOllamaConfig] = useState<OllamaConfig>(() =>
+    loadOllamaConfig()
+  );
   const [isLocalizingWords, setIsLocalizingWords] = useState(false);
+  const [isFetchingImages, setIsFetchingImages] = useState(false);
+  const [isQuickExporting, setIsQuickExporting] = useState(false);
   const [words, setWords] = useState<VocabWord[]>(() => loadWords());
   const [texts, setTexts] = useState<AnalyzedText[]>(() => loadTexts());
   const [grammarQuestions, setGrammarQuestions] = useState<GrammarQuestion[]>(
@@ -113,6 +161,31 @@ export default function App() {
   const [dailyTasks, setDailyTasks] = useState<DailyTasksState>(() =>
     loadDailyTasksState()
   );
+  const [listeningItems, setListeningItems] = useState<ListeningItem[]>(() =>
+    loadListeningItems()
+  );
+  const [writingSubmissions, setWritingSubmissions] = useState<WritingSubmission[]>(() =>
+    loadWritingSubmissions()
+  );
+  const [cefrExamPapers, setCefrExamPapers] = useState<CefrExamPaper[]>(() =>
+    loadCefrExamPapers()
+  );
+  const [cefrExamAttempts, setCefrExamAttempts] = useState<CefrExamAttempt[]>(() =>
+    loadCefrExamAttempts()
+  );
+  const [toeflAttempts, setToeflAttempts] = useState<ToeflAttemptRecord[]>(() =>
+    loadToeflAttempts()
+  );
+  const [readingSpeedLogs, setReadingSpeedLogs] = useState<ReadingSpeedRecord[]>(() =>
+    loadReadingSpeedLogs()
+  );
+  const [adaptiveState, setAdaptiveState] = useState<AdaptiveState>(() =>
+    loadAdaptiveState()
+  );
+  const [backupSnapshots, setBackupSnapshots] = useState<BackupSnapshot[]>(() =>
+    loadBackupSnapshots()
+  );
+  const [mistakes, setMistakes] = useState<MistakeRecord[]>(() => loadMistakes());
 
   const studyTimeRef = useRef(studyTime);
   studyTimeRef.current = studyTime;
@@ -123,6 +196,7 @@ export default function App() {
   const attemptedLocalizeIdsRef = useRef<Set<string>>(new Set());
 
   const isOnline = useOnlineStatus();
+  const canUseAi = canUseAiClient(isOnline, ollamaConfig);
   const t = getT(language);
   const meaningLang = resolveWordGlossLang(language, enGlossMode);
   const gamePromptLang = resolveGamePromptLang(language, enGamePromptLang);
@@ -143,8 +217,63 @@ export default function App() {
     saveEnGamePromptLang(enGamePromptLang);
   }, [enGamePromptLang]);
 
+  useEffect(() => {
+    saveOllamaConfig(ollamaConfig);
+  }, [ollamaConfig]);
+
+  // Hydrate cached word illustrations from IndexedDB when localStorage stayed lean
+  useEffect(() => {
+    let active = true;
+    void loadWordImagesFromIdb().then((imgMap) => {
+      if (!active) return;
+      if (Object.keys(imgMap).length === 0) return;
+      setWords((prev) => {
+        let updated = false;
+        const next = prev.map((w) => {
+          if (!w.imageUrl && imgMap[w.id]) {
+            updated = true;
+            return { ...w, imageUrl: imgMap[w.id] };
+          }
+          return w;
+        });
+        return updated ? next : prev;
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Automatically probe backend /api/health and local Ollama (e.g. Gemma)
+  useEffect(() => {
+    let active = true;
+    void refreshAiCapability(ollamaConfig.baseUrl).then((cap) => {
+      if (!active) return;
+      if (
+        !ollamaConfig.enabled &&
+        ollamaConfig.providerMode !== 'gemini' &&
+        cap.ollamaModel &&
+        (!cap.hasGeminiKey || !isOnline)
+      ) {
+        setOllamaConfig((prev) =>
+          prev.enabled
+            ? prev
+            : {
+                ...prev,
+                enabled: true,
+                baseUrl: cap.ollamaUrl || prev.baseUrl,
+                model: prev.model.trim() || cap.ollamaModel,
+              }
+        );
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [isOnline, ollamaConfig.baseUrl, ollamaConfig.enabled, ollamaConfig.providerMode]);
+
   const localizeMissingWords = async (forceRetry = false) => {
-    if (!isOnline || isLocalizingWords) return;
+    if (!canUseAi || isLocalizingWords) return;
     setIsLocalizingWords(true);
     try {
       const { words: updated, updatedCount } = await localizeWordsListOnline(
@@ -165,41 +294,128 @@ export default function App() {
     }
   };
 
-  const prepareAllMultilangForSync = async (): Promise<{
+  const handleFetchMissingImages = async () => {
+    if (!isOnline || isFetchingImages) return;
+    setIsFetchingImages(true);
+    try {
+      const res = await fetchImagesForMissingWordsOnline(wordsRef.current, meaningLang);
+      if (res.updatedCount > 0) {
+        setWords(res.words);
+        saveWords(res.words);
+      }
+    } catch {
+      // ignore partial failures
+    } finally {
+      setIsFetchingImages(false);
+    }
+  };
+
+  const prepareAllMultilangForSync = async (
+    includeImages = true
+  ): Promise<{
     words: VocabWord[];
     texts: AnalyzedText[];
     wordsUpdated: number;
     textsUpdated: number;
+    imagesUpdated: number;
   }> => {
-    if (!isOnline) {
+    let workingWords = wordsRef.current;
+    let workingTexts = textsRef.current;
+    let wordsUpdated = 0;
+    let textsUpdated = 0;
+    let imagesUpdated = 0;
+
+    if (!canUseAi && !isOnline) {
       return {
-        words: wordsRef.current,
-        texts: textsRef.current,
+        words: workingWords,
+        texts: workingTexts,
         wordsUpdated: 0,
         textsUpdated: 0,
+        imagesUpdated: 0,
       };
     }
 
     setIsLocalizingWords(true);
+    if (includeImages && isOnline) setIsFetchingImages(true);
     try {
-      const wRes = await localizeWordsListOnline(wordsRef.current);
-      if (wRes.updatedCount > 0) {
-        setWords(wRes.words);
-        saveWords(wRes.words);
+      if (canUseAi) {
+        const wRes = await localizeWordsListOnline(workingWords);
+        workingWords = wRes.words;
+        wordsUpdated = wRes.updatedCount;
+        if (wRes.updatedCount > 0) {
+          setWords(wRes.words);
+          saveWords(wRes.words);
+        }
+
+        const tRes = await localizeTextsListOnline(workingTexts);
+        workingTexts = tRes.texts;
+        textsUpdated = tRes.updatedCount;
+        if (tRes.updatedCount > 0) {
+          setTexts(tRes.texts);
+          saveTexts(tRes.texts);
+        }
       }
-      const tRes = await localizeTextsListOnline(textsRef.current);
-      if (tRes.updatedCount > 0) {
-        setTexts(tRes.texts);
-        saveTexts(tRes.texts);
+
+      if (includeImages && isOnline) {
+        const imgRes = await fetchImagesForMissingWordsOnline(workingWords, meaningLang);
+        workingWords = imgRes.words;
+        imagesUpdated = imgRes.updatedCount;
+        if (imgRes.updatedCount > 0) {
+          setWords(imgRes.words);
+          saveWords(imgRes.words);
+        }
       }
+
       return {
-        words: wRes.words,
-        texts: tRes.texts,
-        wordsUpdated: wRes.updatedCount,
-        textsUpdated: tRes.updatedCount,
+        words: workingWords,
+        texts: workingTexts,
+        wordsUpdated,
+        textsUpdated,
+        imagesUpdated,
       };
     } finally {
       setIsLocalizingWords(false);
+      setIsFetchingImages(false);
+    }
+  };
+
+  const handleQuickOneClickOfflineDownload = async () => {
+    if (isQuickExporting) return;
+    setIsQuickExporting(true);
+    try {
+      const prepared = await prepareAllMultilangForSync(true);
+      const bundle = buildSyncBundle({
+        type: 'bundle',
+        words: prepared.words,
+        texts: prepared.texts,
+        listeningItems,
+        writingSubmissions,
+        cefrExamPapers,
+        cefrExamAttempts,
+        toeflAttempts,
+        readingSpeedLogs,
+        grammarQuestions,
+        challengeTests,
+        challengeAttempts,
+        testHistory: history,
+        studyTime,
+        grammarProgress,
+        topicStats,
+        dailyTasks,
+        mistakes,
+        adaptiveState,
+        preferences: {
+          language,
+          enGlossMode,
+          enGamePromptLang,
+          theme,
+          ollamaConfig,
+        },
+      });
+      const todayStr = new Date().toISOString().slice(0, 10);
+      downloadJsonFile(bundle, `dilci-offline-full-${todayStr}.json`);
+    } finally {
+      setIsQuickExporting(false);
     }
   };
 
@@ -246,6 +462,36 @@ export default function App() {
 
   const handleToggleTheme = () => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  };
+
+  const handleSelectTab = (tab: TabId) => {
+    setActiveTab(tab);
+    setAdaptiveState((prev) => {
+      const todayKeyNow = toLocalDateKey(new Date());
+      let streakDays = prev.streakDays || 1;
+      if (prev.lastStudyDateKey && prev.lastStudyDateKey !== todayKeyNow) {
+        const lastMs = new Date(`${prev.lastStudyDateKey}T00:00:00`).getTime();
+        const nowMs = new Date(`${todayKeyNow}T00:00:00`).getTime();
+        const diffDays = Math.round((nowMs - lastMs) / 86400000);
+        streakDays = diffDays === 1 ? streakDays + 1 : 1;
+      }
+      const next: AdaptiveState = {
+        ...prev,
+        lastActiveTab: tab === 'home' ? prev.lastActiveTab : tab,
+        streakDays,
+        lastStudyDateKey: todayKeyNow,
+      };
+      saveAdaptiveState(next);
+      return next;
+    });
+  };
+
+  const handleUpdateTargetBand = (band: number) => {
+    setAdaptiveState((prev) => {
+      const next: AdaptiveState = { ...prev, targetToeflBand: band };
+      saveAdaptiveState(next);
+      return next;
+    });
   };
 
   const handleAddWord = (newWord: VocabWord) => {
@@ -355,6 +601,74 @@ export default function App() {
     });
   };
 
+  const handleAddListeningItem = (item: ListeningItem) => {
+    setListeningItems((prev) => {
+      if (prev.some((x) => x.id === item.id)) return prev;
+      const next = [item, ...prev];
+      saveListeningItems(next);
+      return next;
+    });
+  };
+
+  const handleAddWritingSubmission = (item: WritingSubmission) => {
+    setWritingSubmissions((prev) => {
+      const next = [item, ...prev].slice(0, 60);
+      saveWritingSubmissions(next);
+      return next;
+    });
+  };
+
+  const handleAddCefrExamPaper = (paper: CefrExamPaper) => {
+    setCefrExamPapers((prev) => {
+      if (prev.some((p) => p.id === paper.id)) return prev;
+      const next = [paper, ...prev];
+      saveCefrExamPapers(next);
+      return next;
+    });
+  };
+
+  const handleRecordCefrExamAttempt = (attempt: CefrExamAttempt) => {
+    setCefrExamAttempts((prev) => {
+      const next = [attempt, ...prev].slice(0, 80);
+      saveCefrExamAttempts(next);
+      return next;
+    });
+  };
+
+  const handleRecordToeflAttempt = (attempt: ToeflAttemptRecord) => {
+    setToeflAttempts((prev) => {
+      const next = [attempt, ...prev].slice(0, 60);
+      saveToeflAttempts(next);
+      return next;
+    });
+  };
+
+  const handleRecordReadingSpeed = (record: ReadingSpeedRecord) => {
+    setReadingSpeedLogs((prev) => {
+      const next = [record, ...prev].slice(0, 80);
+      saveReadingSpeedLogs(next);
+      return next;
+    });
+  };
+
+  const handleResolveMistakeCategory = (category: MistakeCategory) => {
+    setMistakes((prev) => {
+      const next = prev.map((m) =>
+        classifyMistakeCategory(m) === category ? { ...m, resolved: true } : m
+      );
+      saveMistakes(next);
+      return next;
+    });
+  };
+
+  const handleSaveBackupSnapshot = (snap: BackupSnapshot) => {
+    setBackupSnapshots((prev) => {
+      const next = [snap, ...prev].slice(0, 8);
+      saveBackupSnapshots(next);
+      return next;
+    });
+  };
+
   const handleAddGrammarQuestions = (qs: GrammarQuestion[]) => {
     setGrammarQuestions((prev) => {
       const next = [...qs, ...prev];
@@ -438,7 +752,7 @@ export default function App() {
   const handleRecordTopicStat = (
     topicKey: string,
     topicName: string,
-    category: 'vocab' | 'grammar' | 'dictation',
+    category: TopicStatRecord['category'],
     correct: number,
     total: number
   ) => {
@@ -616,19 +930,52 @@ export default function App() {
     return record;
   };
 
+  const handleRecordMistakes = (newMistakes: MistakeRecord[]) => {
+    if (!newMistakes.length) return;
+    setMistakes((prev) => {
+      const merged = mergeMistakes(prev, newMistakes);
+      saveMistakes(merged);
+      return merged;
+    });
+  };
+
+  const handleClearMistake = (id: string) => {
+    setMistakes((prev) => {
+      const next = prev.filter((m) => m.id !== id);
+      saveMistakes(next);
+      return next;
+    });
+  };
+
+  const handleClearAllMistakes = () => {
+    setMistakes([]);
+    saveMistakes([]);
+  };
+
   const handleImportComplete = (payload: {
     nextWords: VocabWord[];
     nextTexts: AnalyzedText[];
     nextGrammar: GrammarQuestion[];
     nextChallengeTests: GrammarChallengeTest[];
     nextChallengeAttempts: GrammarChallengeAttempt[];
+    importedListeningItems?: ListeningItem[];
+    importedWritingSubmissions?: WritingSubmission[];
+    importedCefrExamPapers?: CefrExamPaper[];
+    importedCefrExamAttempts?: CefrExamAttempt[];
+    importedToeflAttempts?: ToeflAttemptRecord[];
+    importedReadingSpeedLogs?: ReadingSpeedRecord[];
     importedHistory?: TestResultRecord[];
     importedStudyTime?: StudyTimeData;
     importedGrammarProgress?: GrammarProgressData;
     importedTopicStats?: Record<string, TopicStatRecord>;
     importedDailyTasks?: DailyTasksState;
+    importedMistakes?: MistakeRecord[];
+    importedAdaptiveState?: AdaptiveState;
     importedPreferences?: SyncPreferences;
+    importMode?: 'merge' | 'mirror';
   }) => {
+    const isMirror = payload.importMode === 'mirror';
+
     setWords(payload.nextWords);
     setTexts(payload.nextTexts);
     setGrammarQuestions(payload.nextGrammar);
@@ -640,43 +987,191 @@ export default function App() {
     saveChallengeTests(payload.nextChallengeTests);
     saveChallengeAttempts(payload.nextChallengeAttempts);
 
-    if (payload.importedHistory && payload.importedHistory.length > 0) {
-      setHistory((prev) => {
-        const merged = mergeTestHistory(prev, payload.importedHistory);
-        saveHistory(merged);
-        return merged;
-      });
+    if (isMirror) {
+      if (payload.importedListeningItems?.length) {
+        setListeningItems(payload.importedListeningItems);
+        saveListeningItems(payload.importedListeningItems);
+      }
+      if (payload.importedWritingSubmissions !== undefined) {
+        const nextW = payload.importedWritingSubmissions.slice(0, 60);
+        setWritingSubmissions(nextW);
+        saveWritingSubmissions(nextW);
+      }
+      if (payload.importedCefrExamPapers?.length) {
+        setCefrExamPapers(payload.importedCefrExamPapers);
+        saveCefrExamPapers(payload.importedCefrExamPapers);
+      }
+      if (payload.importedCefrExamAttempts !== undefined) {
+        const nextA = payload.importedCefrExamAttempts.slice(0, 80);
+        setCefrExamAttempts(nextA);
+        saveCefrExamAttempts(nextA);
+      }
+      if (payload.importedHistory !== undefined) {
+        setHistory(payload.importedHistory);
+        saveHistory(payload.importedHistory);
+      }
+      if (payload.importedStudyTime) {
+        setStudyTime(payload.importedStudyTime);
+        saveStudyTime(payload.importedStudyTime);
+      }
+      if (payload.importedGrammarProgress) {
+        setGrammarProgress(payload.importedGrammarProgress);
+        saveGrammarProgress(payload.importedGrammarProgress);
+      }
+      if (payload.importedTopicStats) {
+        setTopicStats(payload.importedTopicStats);
+        saveTopicStats(payload.importedTopicStats);
+      }
+      if (payload.importedDailyTasks) {
+        setDailyTasks(payload.importedDailyTasks);
+        saveDailyTasksState(payload.importedDailyTasks);
+      }
+      if (payload.importedMistakes !== undefined) {
+        const nextM = payload.importedMistakes.slice(0, 300);
+        setMistakes(nextM);
+        saveMistakes(nextM);
+      }
+      if (payload.importedToeflAttempts !== undefined) {
+        const nextT = payload.importedToeflAttempts.slice(0, 60);
+        setToeflAttempts(nextT);
+        saveToeflAttempts(nextT);
+      }
+      if (payload.importedReadingSpeedLogs !== undefined) {
+        const nextR = payload.importedReadingSpeedLogs.slice(0, 80);
+        setReadingSpeedLogs(nextR);
+        saveReadingSpeedLogs(nextR);
+      }
+      if (payload.importedAdaptiveState) {
+        setAdaptiveState(payload.importedAdaptiveState);
+        saveAdaptiveState(payload.importedAdaptiveState);
+      }
+    } else {
+      if (payload.importedListeningItems?.length) {
+        setListeningItems((prev) => {
+          const ids = new Set(prev.map((x) => x.id));
+          const merged = [
+            ...prev,
+            ...payload.importedListeningItems!.filter((x) => !ids.has(x.id)),
+          ];
+          saveListeningItems(merged);
+          return merged;
+        });
+      }
+      if (payload.importedWritingSubmissions?.length) {
+        setWritingSubmissions((prev) => {
+          const ids = new Set(prev.map((x) => x.id));
+          const merged = [
+            ...payload.importedWritingSubmissions!.filter((x) => !ids.has(x.id)),
+            ...prev,
+          ].slice(0, 60);
+          saveWritingSubmissions(merged);
+          return merged;
+        });
+      }
+      if (payload.importedCefrExamPapers?.length) {
+        setCefrExamPapers((prev) => {
+          const ids = new Set(prev.map((x) => x.id));
+          const merged = [
+            ...prev,
+            ...payload.importedCefrExamPapers!.filter((x) => !ids.has(x.id)),
+          ];
+          saveCefrExamPapers(merged);
+          return merged;
+        });
+      }
+      if (payload.importedCefrExamAttempts?.length) {
+        setCefrExamAttempts((prev) => {
+          const ids = new Set(prev.map((x) => x.id));
+          const merged = [
+            ...payload.importedCefrExamAttempts!.filter((x) => !ids.has(x.id)),
+            ...prev,
+          ].slice(0, 80);
+          saveCefrExamAttempts(merged);
+          return merged;
+        });
+      }
+      if (payload.importedHistory && payload.importedHistory.length > 0) {
+        setHistory((prev) => {
+          const merged = mergeTestHistory(prev, payload.importedHistory);
+          saveHistory(merged);
+          return merged;
+        });
+      }
+      if (payload.importedStudyTime) {
+        setStudyTime((prev) => {
+          const merged = mergeStudyTimeData(prev, payload.importedStudyTime);
+          saveStudyTime(merged);
+          return merged;
+        });
+      }
+      if (payload.importedGrammarProgress) {
+        setGrammarProgress((prev) => {
+          const merged = mergeGrammarProgressData(prev, payload.importedGrammarProgress);
+          saveGrammarProgress(merged);
+          return merged;
+        });
+      }
+      if (payload.importedTopicStats) {
+        setTopicStats((prev) => {
+          const merged = mergeTopicStats(prev, payload.importedTopicStats);
+          saveTopicStats(merged);
+          return merged;
+        });
+      }
+      if (payload.importedDailyTasks) {
+        setDailyTasks((prev) => {
+          const merged = mergeDailyTasksState(prev, payload.importedDailyTasks);
+          saveDailyTasksState(merged);
+          return merged;
+        });
+      }
+      if (payload.importedMistakes?.length) {
+        setMistakes((prev) => {
+          const merged = mergeMistakes(prev, payload.importedMistakes);
+          saveMistakes(merged);
+          return merged;
+        });
+      }
+      if (payload.importedToeflAttempts?.length) {
+        setToeflAttempts((prev) => {
+          const ids = new Set(prev.map((x) => x.id));
+          const merged = [
+            ...payload.importedToeflAttempts!.filter((x) => !ids.has(x.id)),
+            ...prev,
+          ].slice(0, 60);
+          saveToeflAttempts(merged);
+          return merged;
+        });
+      }
+      if (payload.importedReadingSpeedLogs?.length) {
+        setReadingSpeedLogs((prev) => {
+          const ids = new Set(prev.map((x) => x.id));
+          const merged = [
+            ...payload.importedReadingSpeedLogs!.filter((x) => !ids.has(x.id)),
+            ...prev,
+          ].slice(0, 80);
+          saveReadingSpeedLogs(merged);
+          return merged;
+        });
+      }
+      if (payload.importedAdaptiveState) {
+        setAdaptiveState((prev) => {
+          const merged: AdaptiveState = {
+            ...prev,
+            targetToeflBand: payload.importedAdaptiveState!.targetToeflBand || prev.targetToeflBand,
+            streakDays: Math.max(prev.streakDays, payload.importedAdaptiveState!.streakDays || 0),
+          };
+          saveAdaptiveState(merged);
+          return merged;
+        });
+      }
     }
-    if (payload.importedStudyTime) {
-      setStudyTime((prev) => {
-        const merged = mergeStudyTimeData(prev, payload.importedStudyTime);
-        saveStudyTime(merged);
-        return merged;
-      });
-    }
-    if (payload.importedGrammarProgress) {
-      setGrammarProgress((prev) => {
-        const merged = mergeGrammarProgressData(prev, payload.importedGrammarProgress);
-        saveGrammarProgress(merged);
-        return merged;
-      });
-    }
-    if (payload.importedTopicStats) {
-      setTopicStats((prev) => {
-        const merged = mergeTopicStats(prev, payload.importedTopicStats);
-        saveTopicStats(merged);
-        return merged;
-      });
-    }
-    if (payload.importedDailyTasks) {
-      setDailyTasks((prev) => {
-        const merged = mergeDailyTasksState(prev, payload.importedDailyTasks);
-        saveDailyTasksState(merged);
-        return merged;
-      });
-    }
+
     if (payload.importedPreferences) {
       const prefs = payload.importedPreferences;
+      if (prefs.language === 'tk' || prefs.language === 'ru' || prefs.language === 'en') {
+        setLanguage(prefs.language);
+      }
       if (prefs.enGlossMode === 'tk' || prefs.enGlossMode === 'ru' || prefs.enGlossMode === 'en') {
         setEnGlossMode(prefs.enGlossMode);
       }
@@ -685,6 +1180,12 @@ export default function App() {
       }
       if (prefs.theme === 'dark' || prefs.theme === 'light') {
         setTheme(prefs.theme);
+      }
+      if (prefs.ollamaConfig && typeof prefs.ollamaConfig === 'object') {
+        setOllamaConfig((prev) => ({
+          ...prev,
+          ...prefs.ollamaConfig,
+        }));
       }
     }
   };
@@ -697,12 +1198,12 @@ export default function App() {
       <Header
         lang={language}
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectTab}
         theme={theme}
         onToggleTheme={handleToggleTheme}
       />
 
-      {/* Workspace utility bar: Online/Offline, Study Timer, Language Switcher, JSON Sync, PWA Install */}
+      {/* Workspace utility bar: Online/Offline, Study Timer, Language Switcher, Ollama AI, 1-Click Offline, JSON Sync, PWA Install */}
       <div className="mx-auto w-full max-w-7xl px-3 sm:px-6 pt-3 sm:pt-4">
         <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between text-xs text-slate-500 dark:text-slate-400">
           <div className="flex flex-wrap items-center justify-between sm:justify-start gap-x-4 gap-y-1.5">
@@ -785,6 +1286,39 @@ export default function App() {
               </div>
             )}
 
+            {/* Quick Ollama Gemma indicator/shortcut */}
+            <button
+              type="button"
+              onClick={() => setActiveTab('sync')}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 min-h-[34px] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                ollamaConfig.enabled
+                  ? 'border-violet-500/50 bg-violet-500/15 text-violet-700 dark:text-violet-300'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#131924] dark:text-slate-200 dark:hover:bg-[#1A2232]'
+              }`}
+            >
+              <Bot className="h-3.5 w-3.5 text-violet-500" />
+              <span>
+                {ollamaConfig.enabled
+                  ? `${t.topbar.ollamaReady}: ${ollamaConfig.model}`
+                  : t.topbar.ollamaSetup}
+              </span>
+            </button>
+
+            {/* 1-Click Full Offline Bundle Export */}
+            <button
+              type="button"
+              disabled={isQuickExporting}
+              onClick={() => void handleQuickOneClickOfflineDownload()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 min-h-[34px] text-xs font-semibold text-sky-700 hover:bg-sky-500/20 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap dark:text-sky-300"
+            >
+              {isQuickExporting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              <span>{t.topbar.oneClickOfflineBtn}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setActiveTab('sync')}
@@ -807,6 +1341,26 @@ export default function App() {
       </div>
 
       <main className="flex-1 px-3 py-4 sm:px-6 sm:py-6">
+        {activeTab === 'home' && (
+          <HomeDashboard
+            lang={language}
+            words={words}
+            topicStats={topicStats}
+            mistakes={mistakes}
+            dailyTasks={dailyTasks}
+            grammarProgress={grammarProgress}
+            studyTime={studyTime}
+            writingSubmissions={writingSubmissions}
+            cefrExamAttempts={cefrExamAttempts}
+            challengeAttempts={challengeAttempts}
+            toeflAttempts={toeflAttempts}
+            readingSpeedLogs={readingSpeedLogs}
+            adaptiveState={adaptiveState}
+            onNavigateTab={handleSelectTab}
+            onUpdateTargetBand={handleUpdateTargetBand}
+          />
+        )}
+
         {activeTab === 'vocabulary' && (
           <VocabularyStudio
             lang={language}
@@ -815,13 +1369,16 @@ export default function App() {
             onChangeEnGlossMode={setEnGlossMode}
             isLocalizingWords={isLocalizingWords}
             onLocalizeMissingWords={() => void localizeMissingWords(true)}
+            isFetchingImages={isFetchingImages}
+            onFetchMissingImages={() => void handleFetchMissingImages()}
             words={words}
             isOnline={isOnline}
+            canUseAi={canUseAi}
             onAddWord={handleAddWord}
             onUpdateWord={handleUpdateWord}
             onToggleStatus={handleToggleWordStatus}
             onDeleteWord={handleDeleteWord}
-            onOpenSync={() => setActiveTab('sync')}
+            onOpenSync={() => handleSelectTab('sync')}
           />
         )}
 
@@ -834,11 +1391,15 @@ export default function App() {
             texts={texts}
             words={words}
             isOnline={isOnline}
+            canUseAi={canUseAi}
             onAddText={handleAddText}
             onUpdateText={handleUpdateText}
             onDeleteText={handleDeleteText}
             onAddWordFromReader={handleAddWord}
             onAddWordsBatch={handleAddWordsBatch}
+            onRecordTopicResult={handleRecordTopicStat}
+            onRecordMistakes={handleRecordMistakes}
+            onRecordReadingSpeed={handleRecordReadingSpeed}
           />
         )}
 
@@ -850,12 +1411,69 @@ export default function App() {
             challengeTests={challengeTests}
             challengeAttempts={challengeAttempts}
             isOnline={isOnline}
+            canUseAi={canUseAi}
             onToggleUnitComplete={handleToggleUnitComplete}
             onRecordLevelExam={handleRecordLevelExam}
             onAddGrammarQuestions={handleAddGrammarQuestions}
             onAddChallengeTest={handleAddChallengeTest}
             onRecordChallengeAttempt={handleRecordChallengeAttempt}
             onRecordTopicStat={handleRecordTopicStat}
+            onRecordMistakes={handleRecordMistakes}
+          />
+        )}
+
+        {activeTab === 'listening' && (
+          <ListeningStudio
+            lang={language}
+            meaningLang={meaningLang}
+            listeningItems={listeningItems}
+            isOnline={isOnline}
+            canUseAi={canUseAi}
+            onAddListeningItem={handleAddListeningItem}
+            onRecordTopicResult={handleRecordTopicStat}
+            onRecordMistakes={handleRecordMistakes}
+          />
+        )}
+
+        {activeTab === 'speaking' && (
+          <SpeakingStudio
+            lang={language}
+            meaningLang={meaningLang}
+            words={words}
+            isOnline={isOnline}
+            canUseAi={canUseAi}
+            onRecordTopicResult={handleRecordTopicStat}
+            onRecordMistakes={handleRecordMistakes}
+          />
+        )}
+
+        {activeTab === 'writing' && (
+          <WritingStudio
+            lang={language}
+            meaningLang={meaningLang}
+            submissions={writingSubmissions}
+            isOnline={isOnline}
+            canUseAi={canUseAi}
+            onAddSubmission={handleAddWritingSubmission}
+            onRecordTopicResult={handleRecordTopicStat}
+            onRecordMistakes={handleRecordMistakes}
+          />
+        )}
+
+        {activeTab === 'exams' && (
+          <ExamsStudio
+            lang={language}
+            meaningLang={meaningLang}
+            papers={cefrExamPapers}
+            attempts={cefrExamAttempts}
+            toeflAttempts={toeflAttempts}
+            isOnline={isOnline}
+            canUseAi={canUseAi}
+            onAddPaper={handleAddCefrExamPaper}
+            onRecordAttempt={handleRecordCefrExamAttempt}
+            onRecordToeflAttempt={handleRecordToeflAttempt}
+            onRecordTopicResult={handleRecordTopicStat}
+            onRecordMistakes={handleRecordMistakes}
           />
         )}
 
@@ -868,9 +1486,11 @@ export default function App() {
             texts={texts}
             grammarQuestions={grammarQuestions}
             isOnline={isOnline}
+            canUseAi={canUseAi}
             onAddGrammarQuestions={handleAddGrammarQuestions}
             onFinishGame={handleFinishGame}
             onRecordTopicStat={handleRecordTopicStat}
+            onRecordMistakes={handleRecordMistakes}
           />
         )}
 
@@ -884,8 +1504,10 @@ export default function App() {
             dailyTasks={dailyTasks}
             topicStats={topicStats}
             isOnline={isOnline}
+            canUseAi={canUseAi}
             onCompleteStage={handleCompleteDailyStage}
             onRecordTopicStat={handleRecordTopicStat}
+            onRecordMistakes={handleRecordMistakes}
           />
         )}
 
@@ -894,14 +1516,28 @@ export default function App() {
             lang={language}
             meaningLang={meaningLang}
             words={words}
+            texts={texts}
+            listeningItems={listeningItems}
+            writingSubmissions={writingSubmissions}
+            cefrExamPapers={cefrExamPapers}
+            cefrExamAttempts={cefrExamAttempts}
+            toeflAttempts={toeflAttempts}
+            readingSpeedLogs={readingSpeedLogs}
+            adaptiveState={adaptiveState}
+            dailyTasks={dailyTasks}
+            mistakes={mistakes}
             history={history}
             studyTime={studyTime}
             grammarProgress={grammarProgress}
             challengeAttempts={challengeAttempts}
             topicStats={topicStats}
-            onGoToGames={() => setActiveTab('games')}
-            onGoToGrammar={() => setActiveTab('grammar')}
-            onGoToTasks={() => setActiveTab('tasks')}
+            canUseAi={canUseAi}
+            onClearMistake={handleClearMistake}
+            onClearAllMistakes={handleClearAllMistakes}
+            onResolveMistakeCategory={handleResolveMistakeCategory}
+            onGoToGames={() => handleSelectTab('games')}
+            onGoToGrammar={() => handleSelectTab('grammar')}
+            onGoToTasks={() => handleSelectTab('tasks')}
           />
         )}
 
@@ -909,8 +1545,17 @@ export default function App() {
           <JsonSyncPanel
             lang={language}
             isOnline={isOnline}
+            canUseAi={canUseAi}
+            ollamaConfig={ollamaConfig}
+            onChangeOllamaConfig={setOllamaConfig}
             words={words}
             texts={texts}
+            listeningItems={listeningItems}
+            writingSubmissions={writingSubmissions}
+            cefrExamPapers={cefrExamPapers}
+            cefrExamAttempts={cefrExamAttempts}
+            toeflAttempts={toeflAttempts}
+            readingSpeedLogs={readingSpeedLogs}
             grammarQuestions={grammarQuestions}
             challengeTests={challengeTests}
             challengeAttempts={challengeAttempts}
@@ -919,12 +1564,18 @@ export default function App() {
             grammarProgress={grammarProgress}
             topicStats={topicStats}
             dailyTasks={dailyTasks}
+            mistakes={mistakes}
+            adaptiveState={adaptiveState}
+            backupSnapshots={backupSnapshots}
             preferences={{
               language,
               enGlossMode,
               enGamePromptLang,
               theme,
+              ollamaConfig,
             }}
+            onAddWordsBatch={handleAddWordsBatch}
+            onSaveBackupSnapshot={handleSaveBackupSnapshot}
             onPrepareAllMultilang={prepareAllMultilangForSync}
             onImportComplete={handleImportComplete}
           />
@@ -933,3 +1584,4 @@ export default function App() {
     </div>
   );
 }
+

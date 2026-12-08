@@ -14,7 +14,11 @@ import {
   Volume2,
   XCircle,
 } from 'lucide-react';
-import { getWordMeaning } from '../i18n/offlineGlosses';
+import {
+  getExampleTranslation,
+  getSentenceTranslation,
+  getWordMeaning,
+} from '../i18n/offlineGlosses';
 import { getT } from '../i18n/translations';
 import {
   AnalyzedText,
@@ -22,9 +26,11 @@ import {
   CEFR_LEVELS,
   CEFRLevel,
   GrammarQuestion,
+  MistakeRecord,
   TestResultRecord,
   VocabWord,
 } from '../types';
+import { apiPostJson } from '../utils/aiFetch';
 import {
   computeDictationDiff,
   DictationGradeResult,
@@ -55,6 +61,7 @@ interface GamesStudioProps {
   texts: AnalyzedText[];
   grammarQuestions: GrammarQuestion[];
   isOnline: boolean;
+  canUseAi?: boolean;
   onAddGrammarQuestions: (qs: GrammarQuestion[]) => void;
   onFinishGame: (
     gameLabel: string,
@@ -67,6 +74,7 @@ interface GamesStudioProps {
     correct: number,
     total: number
   ) => void;
+  onRecordMistakes?: (mistakes: MistakeRecord[]) => void;
 }
 
 interface QuestionReviewItem {
@@ -77,6 +85,7 @@ interface QuestionReviewItem {
   explanationTk: string;
   wordId?: string;
   wordText: string;
+  passNumber?: number;
 }
 
 interface DictationPassageItem {
@@ -93,6 +102,148 @@ function shuffle<T>(arr: T[]): T[] {
     [copy[i], copy[j]] = [copy[j], copy[i]];
   }
   return copy;
+}
+
+interface RecallSentencePrompt {
+  beforeBlank: string;
+  afterBlank: string;
+  maskedSentence: string;
+  fullSentenceEn: string;
+  sentenceTranslation: string;
+  expectedWord: string;
+  acceptedWords: string[];
+}
+
+function escapeRegexChars(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function tryMaskWordInSentence(
+  sentenceEn: string,
+  targetWord: string,
+  allowInflection: boolean
+): {
+  beforeBlank: string;
+  afterBlank: string;
+  maskedSentence: string;
+  expectedWord: string;
+} | null {
+  const cleanTarget = targetWord.trim();
+  if (!cleanTarget || !sentenceEn.trim()) return null;
+
+  const escaped = escapeRegexChars(cleanTarget);
+  const pattern = allowInflection && cleanTarget.length >= 4
+    ? new RegExp(
+        `\\b(${escaped}(?:s|es|ed|ing|d|ly|er|est)?|${escapeRegexChars(cleanTarget.slice(0, -1))}(?:ies|ied|ing))\\b`,
+        'i'
+      )
+    : new RegExp(`\\b(${escaped})\\b`, 'i');
+
+  const match = pattern.exec(sentenceEn);
+  if (!match || match.index === undefined) return null;
+
+  const matchedToken = match[1];
+  const beforeBlank = sentenceEn.slice(0, match.index);
+  const afterBlank = sentenceEn.slice(match.index + matchedToken.length);
+  return {
+    beforeBlank,
+    afterBlank,
+    maskedSentence: `${beforeBlank}______${afterBlank}`,
+    expectedWord: matchedToken,
+  };
+}
+
+function buildWordRecallPrompt(
+  word: VocabWord,
+  texts: AnalyzedText[],
+  promptLang: 'tk' | 'ru'
+): RecallSentencePrompt {
+  const meaning = getWordMeaning(word, promptLang);
+
+  // Priority 1: Exact match in word.examples, then inflected match in word.examples
+  for (const allowInflection of [false, true]) {
+    for (const ex of word.examples) {
+      if (!ex?.en?.trim()) continue;
+      const tr = getExampleTranslation(ex, promptLang, promptLang).trim();
+      if (!tr) continue;
+      const masked = tryMaskWordInSentence(ex.en, word.word, allowInflection);
+      if (masked) {
+        return {
+          ...masked,
+          fullSentenceEn: ex.en,
+          sentenceTranslation: tr,
+          acceptedWords: Array.from(
+            new Set([masked.expectedWord.toLowerCase(), word.word.toLowerCase()])
+          ),
+        };
+      }
+    }
+  }
+
+  // Priority 2: Sentences inside user's Reader texts / PDFs
+  for (const allowInflection of [false, true]) {
+    for (const txt of texts) {
+      for (let idx = 0; idx < txt.sentences.length; idx++) {
+        const s = txt.sentences[idx];
+        if (!s?.en?.trim() || s.en.length > 220) continue;
+        const tr = (getSentenceTranslation(txt, idx, promptLang) || s.tk || '').trim();
+        if (!tr) continue;
+        const masked = tryMaskWordInSentence(s.en, word.word, allowInflection);
+        if (masked) {
+          return {
+            ...masked,
+            fullSentenceEn: s.en,
+            sentenceTranslation: tr,
+            acceptedWords: Array.from(
+              new Set([masked.expectedWord.toLowerCase(), word.word.toLowerCase()])
+            ),
+          };
+        }
+      }
+    }
+  }
+
+  // Priority 3: Clean POS-aware fallback sentence template
+  const pos = (word.partOfSpeech || '').toLowerCase();
+  let beforeBlank = 'In this context, ';
+  let afterBlank = ' is very important.';
+  let sentenceTranslation =
+    promptLang === 'ru'
+      ? `В данном контексте «${meaning}» очень важно.`
+      : `Bu ýagdaýda «${meaning}» örän möhümdir.`;
+
+  if (pos.includes('verb') || pos.includes('işlik') || pos.includes('глагол')) {
+    beforeBlank = 'We often try to ';
+    afterBlank = ' every day.';
+    sentenceTranslation =
+      promptLang === 'ru'
+        ? `Мы часто стараемся «${meaning}» каждый день.`
+        : `Biz köplenç her gün «${meaning}» etmäge synanyşýarys.`;
+  } else if (pos.includes('adj') || pos.includes('sypat') || pos.includes('прил')) {
+    beforeBlank = 'This situation looks very ';
+    afterBlank = ' today.';
+    sentenceTranslation =
+      promptLang === 'ru'
+        ? `Эта ситуация сегодня выглядит очень «${meaning}».`
+        : `Bu ýagdaý şu gün örän «${meaning}» bolup görünýär.`;
+  } else if (pos.includes('adv') || pos.includes('hal') || pos.includes('нареч')) {
+    beforeBlank = 'She completed the work very ';
+    afterBlank = '.';
+    sentenceTranslation =
+      promptLang === 'ru'
+        ? `Она выполнила работу очень «${meaning}».`
+        : `Ol bu işi örän «${meaning}» ýerine ýetirdi.`;
+  }
+
+  return {
+    beforeBlank,
+    afterBlank,
+    maskedSentence: `${beforeBlank}______${afterBlank}`,
+    fullSentenceEn: `${beforeBlank}${word.word}${afterBlank}`,
+    sentenceTranslation,
+    expectedWord: word.word,
+    acceptedWords: [word.word.toLowerCase()],
+  };
 }
 
 const STARTER_PASSAGES: Array<{ id: string; title: string; text: string }> = [
@@ -118,9 +269,11 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
   texts,
   grammarQuestions,
   isOnline,
+  canUseAi,
   onAddGrammarQuestions,
   onFinishGame,
   onRecordTopicStat,
+  onRecordMistakes,
 }) => {
   const t = getT(lang);
   const effectivePromptLang: 'tk' | 'ru' = gamePromptLang ?? (lang === 'ru' ? 'ru' : 'tk');
@@ -128,6 +281,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
   const [scope, setScope] = useState<ScopeKind>('all');
   const [levelFilter, setLevelFilter] = useState<'ALL' | CEFRLevel>('ALL');
   const [questionLimit, setQuestionLimit] = useState<number>(10);
+  const [repeatUntilMastered, setRepeatUntilMastered] = useState<boolean>(true);
   const [activeGame, setActiveGame] = useState<GameKind | null>(null);
   const [isGeneratingGrammar, setIsGeneratingGrammar] = useState(false);
   const [genNotice, setGenNotice] = useState<string | null>(null);
@@ -136,6 +290,9 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
   const [roundWords, setRoundWords] = useState<VocabWord[]>([]);
   const [roundGrammar, setRoundGrammar] = useState<GrammarQuestion[]>([]);
   const [currentIdx, setCurrentIdx] = useState(0);
+  const [retryPass, setRetryPass] = useState(1);
+  const [passStartIdx, setPassStartIdx] = useState(0);
+  const [initialRoundTotal, setInitialRoundTotal] = useState(0);
   const [reviews, setReviews] = useState<QuestionReviewItem[]>([]);
   const [lastRecord, setLastRecord] = useState<TestResultRecord | null>(null);
 
@@ -355,6 +512,9 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
     stopDictationAudio();
     setActiveGame(kind);
     setCurrentIdx(0);
+    setRetryPass(1);
+    setPassStartIdx(0);
+    setInitialRoundTotal(0);
     setReviews([]);
     setLastRecord(null);
     setCurrentFeedback(null);
@@ -398,6 +558,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
       );
       const pool = applyLimit(shuffle([...explicitTranslate, ...vocabSentences]));
       setRoundGrammar(pool);
+      setInitialRoundTotal(pool.length);
       return;
     }
 
@@ -435,6 +596,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
         });
       const pool = applyLimit(shuffle([...blanks, ...vocabBlanks]));
       setRoundGrammar(pool);
+      setInitialRoundTotal(pool.length);
       return;
     }
 
@@ -446,6 +608,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
           )
         : applyLimit(shuffle(scopedWords));
     setRoundWords(picked);
+    setInitialRoundTotal(picked.length);
 
     if (kind === 'matching_pairs') {
       setMatchLeft(shuffle(picked));
@@ -457,22 +620,17 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
   };
 
   const handleGenerateOnlineGrammar = async () => {
-    if (!isOnline) return;
     setIsGeneratingGrammar(true);
     setGenNotice(null);
     try {
-      const res = await fetch('/api/game/generate-grammar', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          words: scopedWords.slice(0, 12).map((w) => ({
-            word: w.word,
-            tk: w.turkmenTranslation,
-          })),
-          count: Math.min(questionLimit > 0 ? questionLimit : 8, 12),
-          level: levelFilter !== 'ALL' ? levelFilter : undefined,
-          uiLang: lang,
-        }),
+      const res = await apiPostJson('/api/game/generate-grammar', {
+        words: scopedWords.slice(0, 12).map((w) => ({
+          word: w.word,
+          tk: w.turkmenTranslation,
+        })),
+        count: Math.min(questionLimit > 0 ? questionLimit : 8, 12),
+        level: levelFilter !== 'ALL' ? levelFilter : undefined,
+        uiLang: lang,
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Error');
@@ -495,6 +653,11 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
 
   const currentWord = roundWords[currentIdx] ?? null;
   const currentGrammar = roundGrammar[currentIdx] ?? null;
+
+  const recallPrompt = useMemo(() => {
+    if (activeGame !== 'word_builder' || !currentWord) return null;
+    return buildWordRecallPrompt(currentWord, texts, effectivePromptLang);
+  }, [activeGame, currentWord, texts, effectivePromptLang]);
 
   const mcOptions = useMemo(() => {
     if (activeGame !== 'multiple_choice' || !currentWord) return [];
@@ -550,24 +713,80 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
 
   const advanceOrFinish = useCallback(
     (nextReviews: QuestionReviewItem[]) => {
-      const total =
-        activeGame === 'sentence_translate' || activeGame === 'grammar_blank'
-          ? roundGrammar.length
-          : roundWords.length;
+      const isGrammarRound =
+        activeGame === 'sentence_translate' || activeGame === 'grammar_blank';
+      const total = isGrammarRound ? roundGrammar.length : roundWords.length;
 
       if (currentIdx + 1 >= total) {
+        const currentPassReviews = nextReviews.slice(passStartIdx);
+
+        if (repeatUntilMastered) {
+          if (isGrammarRound) {
+            const missedGrammar = roundGrammar.filter(
+              (_, i) => !currentPassReviews[i]?.isCorrect
+            );
+            if (missedGrammar.length > 0) {
+              setRoundGrammar(shuffle(missedGrammar));
+              setCurrentIdx(0);
+              setPassStartIdx(nextReviews.length);
+              setRetryPass((p) => p + 1);
+              setCurrentFeedback(null);
+              setTextInput('');
+              setSelectedChoice(null);
+              return;
+            }
+          } else {
+            const missedWords = roundWords.filter(
+              (_, i) => !currentPassReviews[i]?.isCorrect
+            );
+            if (missedWords.length > 0) {
+              setRoundWords(shuffle(missedWords));
+              setCurrentIdx(0);
+              setPassStartIdx(nextReviews.length);
+              setRetryPass((p) => p + 1);
+              setCurrentFeedback(null);
+              setTextInput('');
+              setSelectedChoice(null);
+              return;
+            }
+          }
+        }
+
+        const firstPassLen =
+          initialRoundTotal > 0 ? initialRoundTotal : currentPassReviews.length;
+        const firstPassReviews = nextReviews.slice(0, firstPassLen);
+
         const gameLabel =
           GAME_CARDS.find((c) => c.id === activeGame)?.title || 'Test';
         const record = onFinishGame(
           gameLabel,
-          nextReviews.map((r) => ({
+          firstPassReviews.map((r) => ({
             wordId: r.wordId,
             wordText: r.wordText,
             isCorrect: r.isCorrect,
           }))
         );
         if (activeGame) {
-          recordGameTopicOutcome(activeGame, nextReviews);
+          recordGameTopicOutcome(activeGame, firstPassReviews);
+        }
+        if (onRecordMistakes) {
+          const now = Date.now();
+          const wrongItems: MistakeRecord[] = firstPassReviews
+            .filter((r) => !r.isCorrect)
+            .map((r, idx) => ({
+              id: `m-game-${now}-${idx}`,
+              skill:
+                activeGame === 'sentence_translate' || activeGame === 'grammar_blank'
+                  ? 'grammar'
+                  : 'games',
+              topic: gameLabel,
+              itemPrompt: r.prompt,
+              userAnswer: r.userAnswer || '—',
+              expectedAnswer: r.correctAnswer,
+              explanation: r.explanationTk,
+              timestamp: now,
+            }));
+          if (wrongItems.length > 0) onRecordMistakes(wrongItems);
         }
         setLastRecord(record);
       } else {
@@ -581,10 +800,13 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
       GAME_CARDS,
       activeGame,
       currentIdx,
+      initialRoundTotal,
       onFinishGame,
+      passStartIdx,
       recordGameTopicOutcome,
-      roundGrammar.length,
-      roundWords.length,
+      repeatUntilMastered,
+      roundGrammar,
+      roundWords,
     ]
   );
 
@@ -617,26 +839,27 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeGame, lastRecord, currentFeedback, advanceOrFinish, reviews]);
 
-  // Pure Memory Word Builder (NO letter hints!)
+  // Sentence-Context Word Recall (type the missing word into the sentence blank)
   const submitWordBuilder = (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!currentWord || currentFeedback) return;
+    if (!currentWord || !recallPrompt || currentFeedback) return;
     const answer = textInput.trim();
     if (!answer) return;
 
     const meaning = getWordMeaning(currentWord, effectivePromptLang);
-    const isCorrect =
-      answer.toLowerCase() === currentWord.word.toLowerCase();
+    const normAnswer = answer.toLowerCase().replace(/’/g, "'");
+    const isCorrect = recallPrompt.acceptedWords.includes(normAnswer);
     const review: QuestionReviewItem = {
-      prompt: meaning,
+      prompt: `${recallPrompt.maskedSentence} — "${recallPrompt.sentenceTranslation}"`,
       userAnswer: answer,
-      correctAnswer: currentWord.word,
+      correctAnswer: recallPrompt.expectedWord,
       isCorrect,
-      explanationTk: `${currentWord.word} (${currentWord.transcription} · ${currentWord.phoneticGuide}) — "${meaning}". ${
-        currentWord.examples[0] ? `${currentWord.examples[0].en}` : ''
-      }`,
+      explanationTk: `"${recallPrompt.fullSentenceEn}" · ${currentWord.word} (${currentWord.transcription}${
+        currentWord.phoneticGuide ? ` · ${currentWord.phoneticGuide}` : ''
+      }) — "${meaning}"`,
       wordId: currentWord.id,
       wordText: currentWord.word,
+      passNumber: retryPass,
     };
     setCurrentFeedback(review);
     setReviews((prev) => [...prev, review]);
@@ -657,6 +880,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
       }`,
       wordId: currentWord.id,
       wordText: currentWord.word,
+      passNumber: retryPass,
     };
     setCurrentFeedback(review);
     setReviews((prev) => [...prev, review]);
@@ -685,48 +909,43 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
         )
       : undefined;
 
-    if (isOnline) {
-      setIsEvaluating(true);
-      try {
-        const res = await fetch('/api/game/evaluate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            mode: currentGrammar.type,
-            promptTk: localizedPrompt,
-            englishTemplate: currentGrammar.englishTemplate,
-            userAnswer: answer,
-            expectedAnswers: currentGrammar.expectedAnswers,
-            targetWord: currentGrammar.targetWord,
-            uiLang: lang,
-          }),
-        });
-        const data = await res.json();
-        if (res.ok) {
-          const review: QuestionReviewItem = {
-            prompt: currentGrammar.englishTemplate
-              ? `${localizedPrompt} — ${currentGrammar.englishTemplate}`
-              : localizedPrompt,
-            userAnswer: answer,
-            correctAnswer:
-              data.correctedAnswer || currentGrammar.expectedAnswers[0],
-            isCorrect: Boolean(data.isCorrect),
-            explanationTk: `${data.explanationTk || localizedExplain}${
-              data.grammarTipTk ? ` (${data.grammarTipTk})` : ''
-            }`,
-            wordId: matchedWordObj?.id,
-            wordText: matchedWordObj?.word || currentGrammar.topic,
-          };
-          setCurrentFeedback(review);
-          setReviews((prev) => [...prev, review]);
-          setIsEvaluating(false);
-          return;
-        }
-      } catch {
-        // Offline fallback below
-      } finally {
+    setIsEvaluating(true);
+    try {
+      const res = await apiPostJson('/api/game/evaluate', {
+        mode: currentGrammar.type,
+        promptTk: localizedPrompt,
+        englishTemplate: currentGrammar.englishTemplate,
+        userAnswer: answer,
+        expectedAnswers: currentGrammar.expectedAnswers,
+        targetWord: currentGrammar.targetWord,
+        uiLang: lang,
+      });
+      const data = await res.json();
+      if (res.ok) {
+        const review: QuestionReviewItem = {
+          prompt: currentGrammar.englishTemplate
+            ? `${localizedPrompt} — ${currentGrammar.englishTemplate}`
+            : localizedPrompt,
+          userAnswer: answer,
+          correctAnswer:
+            data.correctedAnswer || currentGrammar.expectedAnswers[0],
+          isCorrect: Boolean(data.isCorrect),
+          explanationTk: `${data.explanationTk || localizedExplain}${
+            data.grammarTipTk ? ` (${data.grammarTipTk})` : ''
+          }`,
+          wordId: matchedWordObj?.id,
+          wordText: matchedWordObj?.word || currentGrammar.topic,
+          passNumber: retryPass,
+        };
+        setCurrentFeedback(review);
+        setReviews((prev) => [...prev, review]);
         setIsEvaluating(false);
+        return;
       }
+    } catch {
+      // Offline fallback below
+    } finally {
+      setIsEvaluating(false);
     }
 
     const normUser = normalizeAnswerForOfflineMatch(answer);
@@ -743,6 +962,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
       explanationTk: localizedExplain,
       wordId: matchedWordObj?.id,
       wordText: matchedWordObj?.word || currentGrammar.topic,
+      passNumber: retryPass,
     };
     setCurrentFeedback(review);
     setReviews((prev) => [...prev, review]);
@@ -837,6 +1057,27 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
         }))
       );
     }
+
+    if (onRecordMistakes) {
+      const now = Date.now();
+      const missedTokens = result.tokens
+        .filter((tok) => tok.kind !== 'correct' && tok.expected)
+        .slice(0, 12);
+      if (missedTokens.length > 0) {
+        onRecordMistakes(
+          missedTokens.map((tok, idx) => ({
+            id: `m-dict-${now}-${idx}`,
+            skill: 'games',
+            topic: t.games.dictationTitle,
+            itemPrompt: expectedFull.slice(0, 100),
+            userAnswer: tok.actual || '—',
+            expectedAnswer: tok.expected || '—',
+            explanation: t.games.dictationTitle,
+            timestamp: now,
+          }))
+        );
+      }
+    }
   };
 
   // Hub View (No active game selected)
@@ -853,21 +1094,19 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
             </p>
           </div>
 
-          {isOnline && (
-            <button
-              type="button"
-              disabled={isGeneratingGrammar}
-              onClick={() => void handleGenerateOnlineGrammar()}
-              className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-500/20 transition-colors cursor-pointer dark:text-emerald-300 whitespace-nowrap"
-            >
-              {isGeneratingGrammar ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Sparkles className="h-3.5 w-3.5" />
-              )}
-              <span>{t.games.generateOnlineBtn}</span>
-            </button>
-          )}
+          <button
+            type="button"
+            disabled={isGeneratingGrammar}
+            onClick={() => void handleGenerateOnlineGrammar()}
+            className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-500/20 transition-colors cursor-pointer dark:text-emerald-300 whitespace-nowrap"
+          >
+            {isGeneratingGrammar ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" />
+            )}
+            <span>{t.games.generateOnlineBtn}</span>
+          </button>
         </div>
 
         {genNotice && (
@@ -985,6 +1224,23 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
             </div>
           </div>
 
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3 dark:border-slate-800/80 text-xs">
+            <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={repeatUntilMastered}
+                onChange={(e) => setRepeatUntilMastered(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+              />
+              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                {t.games.repeatUntilMasteredLabel}
+              </span>
+              <span className="hidden sm:inline text-slate-500 dark:text-slate-400">
+                — {t.games.repeatUntilMasteredHint}
+              </span>
+            </label>
+          </div>
+
           {lang === 'en' && onChangeGamePromptLang && (
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3 dark:border-slate-800/80 text-xs">
               <span className="text-slate-600 dark:text-slate-300 font-medium">
@@ -1047,6 +1303,10 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
     const percent = Math.round(
       (lastRecord.correctCount / Math.max(1, lastRecord.totalQuestions)) * 100
     );
+    const mastered100 =
+      repeatUntilMastered &&
+      activeGame !== 'matching_pairs' &&
+      activeGame !== 'dictation';
     return (
       <section className="mx-auto max-w-4xl space-y-6">
         <div className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-[#131924]">
@@ -1055,9 +1315,24 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {lastRecord.gameType} · {t.games.resultLabel}
               </p>
-              <h2 className="mt-1 font-display text-3xl font-bold text-slate-900 dark:text-slate-50 tabular-nums">
-                {lastRecord.correctCount} / {lastRecord.totalQuestions} {t.games.correct} ({percent}%)
-              </h2>
+              {mastered100 ? (
+                <>
+                  <h2 className="mt-1 font-display text-3xl font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                    {lastRecord.totalQuestions} / {lastRecord.totalQuestions}{' '}
+                    {t.games.mastered100Badge}
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+                    {t.games.firstTryScoreLabel}: {lastRecord.correctCount} /{' '}
+                    {lastRecord.totalQuestions} ({percent}%)
+                    {retryPass > 1 ? ` · ${retryPass} ${t.games.passLabel}` : ''}
+                  </p>
+                </>
+              ) : (
+                <h2 className="mt-1 font-display text-3xl font-bold text-slate-900 dark:text-slate-50 tabular-nums">
+                  {lastRecord.correctCount} / {lastRecord.totalQuestions}{' '}
+                  {t.games.correct} ({percent}%)
+                </h2>
+              )}
             </div>
 
             <div className="flex items-center gap-2">
@@ -1122,6 +1397,9 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
                   <div>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
                       {t.games.questionPrefix} {idx + 1}
+                      {item.passNumber && item.passNumber > 1
+                        ? ` · ${t.games.passLabel} #${item.passNumber}`
+                        : ''}
                     </p>
                     <p className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
                       {item.prompt}
@@ -1184,6 +1462,11 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
       ? roundGrammar.length
       : roundWords.length;
 
+  const willRepeatAfterPass =
+    repeatUntilMastered &&
+    currentIdx + 1 >= totalCount &&
+    reviews.slice(passStartIdx).some((r) => !r.isCorrect);
+
   return (
     <section className="mx-auto max-w-3xl space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1199,7 +1482,15 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
           <span>{t.games.backToGames}</span>
         </button>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {retryPass > 1 &&
+            activeGame !== 'matching_pairs' &&
+            activeGame !== 'dictation' && (
+              <span className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                {t.games.retryPassBadge} #{retryPass}
+              </span>
+            )}
+
           {lang === 'en' && onChangeGamePromptLang && (
             <div className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/5 px-1.5 py-0.5 text-[11px]">
               {(['tk', 'ru'] as const).map((code) => (
@@ -1229,29 +1520,62 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
         </div>
       </div>
 
-      {/* 1. WORD RECALL (NO LETTER HINTS!) */}
-      {activeGame === 'word_builder' && currentWord && (
+      {/* 1. WORD RECALL IN SENTENCE CONTEXT */}
+      {activeGame === 'word_builder' && currentWord && recallPrompt && (
         <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-8 space-y-6 dark:border-slate-800 dark:bg-[#131924]">
           <div className="flex items-start justify-between gap-4">
-            <div>
+            <div className="min-w-0 flex-1">
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {t.games.wordBuilderTitle} · {currentWord.level} · {currentWord.partOfSpeech}
               </p>
-              <h2 className="mt-1.5 font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-50">
-                {getWordMeaning(currentWord, effectivePromptLang)}
-              </h2>
-              <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                 {t.games.wordBuilderNoHintNote}
               </p>
             </div>
             <button
               type="button"
-              onClick={() => speakEnglish(currentWord.word, { rate: 0.9 })}
+              onClick={() =>
+                speakEnglish(
+                  currentFeedback
+                    ? recallPrompt.fullSentenceEn
+                    : `${recallPrompt.beforeBlank} ... ${recallPrompt.afterBlank}`,
+                  { rate: 0.9 }
+                )
+              }
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-[#1A2232] cursor-pointer shrink-0"
             >
               <Volume2 className="h-4 w-4 text-sky-500" />
               <span>{t.games.listenBtn}</span>
             </button>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 sm:p-5 space-y-3 dark:border-slate-800 dark:bg-[#0B0F17]">
+            <p className="font-display text-lg sm:text-2xl font-semibold text-slate-900 dark:text-slate-50 leading-relaxed">
+              <span>{recallPrompt.beforeBlank}</span>
+              <span
+                className={`inline-flex min-w-[88px] items-center justify-center rounded-md border-b-2 px-2.5 py-0.5 mx-1 font-mono text-base sm:text-xl font-bold transition-colors ${
+                  currentFeedback
+                    ? currentFeedback.isCorrect
+                      ? 'border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : 'border-rose-500 bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                    : 'border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                }`}
+              >
+                {currentFeedback
+                  ? recallPrompt.expectedWord
+                  : textInput.trim() || '______'}
+              </span>
+              <span>{recallPrompt.afterBlank}</span>
+            </p>
+
+            <div className="border-t border-slate-200/80 pt-3 dark:border-slate-800">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                {t.games.recallSentenceLabel}
+              </p>
+              <p className="mt-1 text-sm sm:text-base font-medium text-slate-700 dark:text-slate-200 leading-relaxed">
+                {recallPrompt.sentenceTranslation}
+              </p>
+            </div>
           </div>
 
           <form onSubmit={submitWordBuilder} className="flex flex-wrap gap-3">
@@ -1282,6 +1606,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
               lang={lang}
               feedback={currentFeedback}
               isLast={currentIdx + 1 >= totalCount}
+              nextLabel={willRepeatAfterPass ? t.games.repeatMissedEnter : undefined}
               onNext={() => advanceOrFinish(reviews)}
             />
           )}
@@ -1348,6 +1673,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
               lang={lang}
               feedback={currentFeedback}
               isLast={currentIdx + 1 >= totalCount}
+              nextLabel={willRepeatAfterPass ? t.games.repeatMissedEnter : undefined}
               onNext={() => advanceOrFinish(reviews)}
             />
           )}
@@ -1431,6 +1757,7 @@ export const GamesStudio: React.FC<GamesStudioProps> = ({
                 lang={lang}
                 feedback={currentFeedback}
                 isLast={currentIdx + 1 >= totalCount}
+                nextLabel={willRepeatAfterPass ? t.games.repeatMissedEnter : undefined}
                 onNext={() => advanceOrFinish(reviews)}
               />
             )}
@@ -1859,8 +2186,9 @@ const FeedbackBox: React.FC<{
   lang: AppLanguage;
   feedback: QuestionReviewItem;
   isLast: boolean;
+  nextLabel?: string;
   onNext: () => void;
-}> = ({ lang, feedback, isLast, onNext }) => {
+}> = ({ lang, feedback, isLast, nextLabel, onNext }) => {
   const t = getT(lang);
   return (
     <div
@@ -1905,7 +2233,7 @@ const FeedbackBox: React.FC<{
           onClick={onNext}
           className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white cursor-pointer"
         >
-          {isLast ? t.games.seeResultsEnter : t.games.nextQuestionEnter}
+          {nextLabel || (isLast ? t.games.seeResultsEnter : t.games.nextQuestionEnter)}
         </button>
       </div>
     </div>

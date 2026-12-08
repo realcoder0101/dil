@@ -33,8 +33,11 @@ import {
   GrammarDifficulty,
   GrammarProgressData,
   GrammarQuestion,
+  MistakeRecord,
+  TopicStatRecord,
   VocabWord,
 } from '../types';
+import { apiPostJson } from '../utils/aiFetch';
 import { speakEnglish } from '../utils/speech';
 
 interface GrammarStudioProps {
@@ -43,7 +46,9 @@ interface GrammarStudioProps {
   grammarProgress: GrammarProgressData;
   challengeTests: GrammarChallengeTest[];
   challengeAttempts: GrammarChallengeAttempt[];
+  topicStats?: Record<string, TopicStatRecord>;
   isOnline: boolean;
+  canUseAi?: boolean;
   onToggleUnitComplete: (unitId: string) => void;
   onRecordLevelExam: (
     examId: LevelExamSpec['id'],
@@ -61,6 +66,7 @@ interface GrammarStudioProps {
     correct: number,
     total: number
   ) => void;
+  onRecordMistakes?: (mistakes: MistakeRecord[]) => void;
 }
 
 export const GrammarStudio: React.FC<GrammarStudioProps> = ({
@@ -69,15 +75,21 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
   grammarProgress,
   challengeTests,
   challengeAttempts,
+  topicStats = {},
   isOnline,
+  canUseAi,
   onToggleUnitComplete,
   onRecordLevelExam,
   onAddGrammarQuestions,
   onAddChallengeTest,
   onRecordChallengeAttempt,
   onRecordTopicStat,
+  onRecordMistakes,
 }) => {
   const t = getT(lang);
+  const aiReady = canUseAi ?? true;
+  const loc = (tk: string, ru: string, en: string) =>
+    lang === 'ru' ? ru : lang === 'en' ? en : tk;
   const [subTab, setSubTab] = useState<'units' | 'challenges' | 'exams'>('units');
   const [levelFilter, setLevelFilter] = useState<'ALL' | 'A1' | 'A2' | 'B1'>('ALL');
   const [selectedUnitId, setSelectedUnitId] = useState<string>(GRAMMAR_UNITS[0].id);
@@ -161,23 +173,18 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
   }, [words, grammarProgress.completedUnits]);
 
   const handleGenerateUnitPractice = async () => {
-    if (!isOnline) return;
     setIsGeneratingUnitQs(true);
     setUnitNotice(null);
     try {
-      const res = await fetch('/api/game/generate-grammar', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          words: words.slice(0, 10).map((w) => ({
-            word: w.word,
-            tk: w.turkmenTranslation,
-          })),
-          count: 4,
-          unitTopic: `${activeUnit.unitRange}: ${activeUnit.titleEn}`,
-          level: activeUnit.level,
-          uiLang: lang,
-        }),
+      const res = await apiPostJson('/api/game/generate-grammar', {
+        words: words.slice(0, 10).map((w) => ({
+          word: w.word,
+          tk: w.turkmenTranslation,
+        })),
+        count: 4,
+        unitTopic: `${activeUnit.unitRange}: ${activeUnit.titleEn}`,
+        level: activeUnit.level,
+        uiLang: lang,
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to generate questions.');
@@ -233,14 +240,32 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
     if (!activeExam) return;
     let score = 0;
     const weakUnits: string[] = [];
+    const examMistakes: MistakeRecord[] = [];
+    const now = Date.now();
     for (const q of activeExam.questions) {
-      const picked = (examChoices[q.id] ?? '').trim().toLowerCase();
+      const rawPicked = (examChoices[q.id] ?? '').trim();
+      const picked = rawPicked.toLowerCase();
       const ok = q.expectedAnswers.some((exp) => exp.trim().toLowerCase() === picked);
       if (ok) {
         score++;
-      } else if (!weakUnits.includes(q.unitRef)) {
-        weakUnits.push(q.unitRef);
+      } else {
+        if (!weakUnits.includes(q.unitRef)) {
+          weakUnits.push(q.unitRef);
+        }
+        examMistakes.push({
+          id: `m-gexam-${now}-${q.id}`,
+          skill: 'grammar',
+          topic: `${activeExam.title} (${q.unitRef})`,
+          itemPrompt: q.englishTemplate ? `${q.promptTk} — ${q.englishTemplate}` : q.promptTk,
+          userAnswer: rawPicked || '—',
+          expectedAnswer: q.expectedAnswers[0] || '',
+          explanation: q.explanationTk,
+          timestamp: now,
+        });
       }
+    }
+    if (examMistakes.length > 0 && onRecordMistakes) {
+      onRecordMistakes(examMistakes);
     }
     onRecordLevelExam(activeExam.id, score, activeExam.questions.length, weakUnits);
     onRecordTopicStat(
@@ -321,13 +346,6 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
   };
 
   const handleGenerateChallengeTest = async () => {
-    if (!isOnline) {
-      setChallengeNotice({
-        type: 'error',
-        text: 'Täze gaýtalanmaýan synag döretmek üçin internet birikmesi gerek.',
-      });
-      return;
-    }
     setIsGeneratingChallenge(true);
     setChallengeNotice(null);
     try {
@@ -340,19 +358,15 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
       const nextTestNumber =
         existingForPair.reduce((max, t) => Math.max(max, t.testNumber || 0), 0) + 1;
 
-      const res = await fetch('/api/grammar/generate-challenge', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          unitId: challengeUnit.id,
-          unitRange: challengeUnit.unitRange,
-          unitTitleEn: challengeUnit.titleEn,
-          unitTitleTk: challengeUnit.titleTk,
-          difficulty: challengeDifficulty,
-          nextTestNumber,
-          seenPrompts,
-          uiLang: lang,
-        }),
+      const res = await apiPostJson('/api/grammar/generate-challenge', {
+        unitId: challengeUnit.id,
+        unitRange: challengeUnit.unitRange,
+        unitTitleEn: challengeUnit.titleEn,
+        unitTitleTk: challengeUnit.titleTk,
+        difficulty: challengeDifficulty,
+        nextTestNumber,
+        seenPrompts,
+        uiLang: lang,
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to generate test.');
@@ -383,19 +397,15 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
     setChallengeNotice(null);
     try {
       let attempt: GrammarChallengeAttempt;
-      if (isOnline) {
+      if (aiReady) {
         try {
-          const res = await fetch('/api/grammar/grade-challenge', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              testTitle: activeChallengeTest.title,
-              difficulty: activeChallengeTest.difficulty,
-              unitRange: activeChallengeTest.unitRange,
-              sections: activeChallengeTest.sections,
-              userAnswers: challengeAnswers,
-              uiLang: lang,
-            }),
+          const res = await apiPostJson('/api/grammar/grade-challenge', {
+            testTitle: activeChallengeTest.title,
+            difficulty: activeChallengeTest.difficulty,
+            unitRange: activeChallengeTest.unitRange,
+            sections: activeChallengeTest.sections,
+            userAnswers: challengeAnswers,
+            uiLang: lang,
           });
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'Grading failed.');
@@ -437,6 +447,28 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
         attempt.scorePoints,
         Math.max(1, attempt.maxPoints)
       );
+      if (onRecordMistakes) {
+        const promptByItemId = new Map<string, string>();
+        for (const sec of activeChallengeTest.sections) {
+          for (const it of sec.items) {
+            promptByItemId.set(it.id, `${sec.code}) ${it.prompt}`);
+          }
+        }
+        const now = Date.now();
+        const wrongItems: MistakeRecord[] = attempt.itemFeedbacks
+          .filter((fb) => !fb.isCorrect)
+          .map((fb, idx) => ({
+            id: `m-chal-${now}-${idx}-${fb.itemId}`,
+            skill: 'grammar',
+            topic: `${activeChallengeTest.unitRange} · ${activeChallengeTest.difficulty}`,
+            itemPrompt: promptByItemId.get(fb.itemId) || activeChallengeTest.title,
+            userAnswer: fb.userAnswer || '—',
+            expectedAnswer: fb.correctedAnswer,
+            explanation: fb.explanationTk,
+            timestamp: now,
+          }));
+        if (wrongItems.length > 0) onRecordMistakes(wrongItems);
+      }
       setActiveAttemptResult(attempt);
     } finally {
       setIsGradingChallenge(false);
@@ -570,6 +602,91 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
             </span>
           </div>
         ) : null}
+
+        {/* Adaptive Topic Mastery Breakdown & Recommended Path */}
+        {(() => {
+          const grammarTopics = Object.values(topicStats)
+            .filter((r) => r.category === 'grammar' && r.totalCount > 0)
+            .map((r) => ({
+              ...r,
+              pct: Math.round((r.correctCount / r.totalCount) * 100),
+            }))
+            .sort((a, b) => a.pct - b.pct);
+          if (!grammarTopics.length) return null;
+          const weakChain = grammarTopics.filter((x) => x.pct < 80).slice(0, 3);
+          return (
+            <div className="border-t border-slate-200 pt-4 space-y-3 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    {loc(
+                      'Şahsy grammatika seljermesi (Temalar boýunça takyklyk)',
+                      'Анализ освоения тем грамматики',
+                      'Adaptive Grammar Topic Mastery'
+                    )}
+                  </p>
+                  {weakChain.length > 0 && (
+                    <p className="text-xs text-amber-700 dark:text-amber-300 mt-0.5">
+                      {loc('Maslahat berilýän nobat:', 'Рекомендуемый маршрут:', 'Recommended path:')}{' '}
+                      <strong>{weakChain.map((w) => w.topicName).join(' → ')}</strong>
+                    </p>
+                  )}
+                </div>
+                {weakChain[0]?.topicKey.startsWith('unit-') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const uId = weakChain[0].topicKey.replace('unit-', '');
+                      setSelectedUnitId(uId);
+                      setSubTab('units');
+                    }}
+                    className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                  >
+                    {loc('Iň gowşak temany aç', 'Перейти к слабой теме', 'Jump to Weakest Topic')}
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {grammarTopics.slice(0, 8).map((rec) => (
+                  <div
+                    key={rec.topicKey}
+                    className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 space-y-1.5 dark:border-slate-800 dark:bg-[#0B0F17]/70"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                        {rec.topicName}
+                      </span>
+                      <span
+                        className={`font-mono font-bold tabular-nums ${
+                          rec.pct < 70
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : rec.pct < 85
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-emerald-600 dark:text-emerald-400'
+                        }`}
+                      >
+                        {rec.pct}%
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                      <div
+                        className={
+                          rec.pct < 70
+                            ? 'h-full bg-rose-500'
+                            : rec.pct < 85
+                            ? 'h-full bg-amber-500'
+                            : 'h-full bg-emerald-500'
+                        }
+                        style={{ width: `${rec.pct}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* TAB 1: BOOK GRAMMAR UNITS */}
@@ -736,21 +853,19 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                     <span>{t.grammar.goToChallengesBtn}</span>
                     <ArrowRight className="h-3.5 w-3.5" />
                   </button>
-                  {isOnline && (
-                    <button
-                      type="button"
-                      disabled={isGeneratingUnitQs}
-                      onClick={() => void handleGenerateUnitPractice()}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300 cursor-pointer"
-                    >
-                      {isGeneratingUnitQs ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Sparkles className="h-3.5 w-3.5" />
-                      )}
-                      <span>{t.grammar.generateExtraBtn}</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    disabled={isGeneratingUnitQs}
+                    onClick={() => void handleGenerateUnitPractice()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300 cursor-pointer"
+                  >
+                    {isGeneratingUnitQs ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    <span>{t.grammar.generateExtraBtn}</span>
+                  </button>
                 </div>
               </div>
 
@@ -780,6 +895,22 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                       ok ? 1 : 0,
                       1
                     );
+                    if (!ok && onRecordMistakes) {
+                      onRecordMistakes([
+                        {
+                          id: `m-unit-${Date.now()}-${q.id}`,
+                          skill: 'grammar',
+                          topic: `${activeUnit.unitRange}: ${activeUnit.titleEn}`,
+                          itemPrompt: q.englishTemplate
+                            ? `${q.promptTk} — ${q.englishTemplate}`
+                            : q.promptTk,
+                          userAnswer: finalVal.trim() || '—',
+                          expectedAnswer: q.expectedAnswers[0] || '',
+                          explanation: q.explanationTk,
+                          timestamp: Date.now(),
+                        },
+                      ]);
+                    }
                   };
                   return (
                     <div
@@ -937,27 +1068,25 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                   </p>
                 </div>
 
-                {isOnline && (
-                  <button
-                    type="button"
-                    disabled={isGeneratingChallenge}
-                    onClick={() => void handleGenerateChallengeTest()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400 cursor-pointer whitespace-nowrap"
-                  >
-                    {isGeneratingChallenge ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Plus className="h-4 w-4" />
-                    )}
-                    <span>
-                      {lang === 'ru'
-                        ? 'Создать новый тест (Онлайн)'
-                        : lang === 'en'
-                        ? 'Generate Fresh Test (Online)'
-                        : 'Täze gaýtalanmaýan synag döret (Online)'}
-                    </span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={isGeneratingChallenge}
+                  onClick={() => void handleGenerateChallengeTest()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400 cursor-pointer whitespace-nowrap"
+                >
+                  {isGeneratingChallenge ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Plus className="h-4 w-4" />
+                  )}
+                  <span>
+                    {lang === 'ru'
+                      ? 'Создать новый тест (AI)'
+                      : lang === 'en'
+                      ? 'Generate Fresh Test (AI)'
+                      : 'Täze gaýtalanmaýan synag döret (AI)'}
+                  </span>
+                </button>
               </div>
             </div>
 
@@ -1095,34 +1224,26 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                 {challengeUnit.unitRange} · {challengeDifficulty}
               </p>
               <p className="text-sm text-slate-600 dark:text-slate-400 max-w-xl mx-auto">
-                {isOnline
-                  ? lang === 'ru'
-                    ? 'Нажмите кнопку ниже, чтобы сгенерировать новый тест формата A–F для подготовки к TOEFL.'
-                    : lang === 'en'
-                    ? 'Click below to generate a fresh A–F TOEFL challenge test for this unit and level.'
-                    : 'Aşakdaky düwmä basyp AI arkaly täze 6 bölümli (A–F) TOEFL taýýarlyk synagyny şobada döredip bilersiňiz.'
-                  : lang === 'ru'
-                  ? 'Вы в офлайн-режиме. Откройте один из встроенных тестов ниже или перенесите через JSON.'
+                {lang === 'ru'
+                  ? 'Нажмите кнопку ниже, чтобы сгенерировать новый тест формата A–F для подготовки к TOEFL.'
                   : lang === 'en'
-                  ? 'You are offline. Open one of the built-in tests below or import via JSON Sync.'
-                  : 'Häzir offline rejimdesiz. Online kompýuterde bu bölüm üçin synag döredip JSON arkaly geçirip bilersiňiz ýa-da aşakdaky taýýar synaglaryň birini açyp bilersiňiz.'}
+                  ? 'Click below to generate a fresh A–F TOEFL challenge test for this unit and level.'
+                  : 'Aşakdaky düwmä basyp AI arkaly täze 6 bölümli (A–F) TOEFL taýýarlyk synagyny şobada döredip bilersiňiz.'}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                {isOnline && (
-                  <button
-                    type="button"
-                    disabled={isGeneratingChallenge}
-                    onClick={() => void handleGenerateChallengeTest()}
-                    className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 cursor-pointer"
-                  >
-                    {isGeneratingChallenge ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Sparkles className="h-4 w-4" />
-                    )}
-                    <span>{challengeDifficulty} Test №1</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={isGeneratingChallenge}
+                  onClick={() => void handleGenerateChallengeTest()}
+                  className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 cursor-pointer"
+                >
+                  {isGeneratingChallenge ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-4 w-4" />
+                  )}
+                  <span>{challengeDifficulty} Test №1</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => handleOpenChallengesForUnit('u-1-2', 'Advanced')}
@@ -1175,19 +1296,17 @@ export const GrammarStudio: React.FC<GrammarStudioProps> = ({
                     <RotateCcw className="h-3.5 w-3.5" />
                     <span>{t.grammar.retakeBtn.replace(' →', '')}</span>
                   </button>
-                  {isOnline && (
-                    <button
-                      type="button"
-                      disabled={isGeneratingChallenge}
-                      onClick={() => void handleGenerateChallengeTest()}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 cursor-pointer"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      <span>
-                        {lang === 'ru' ? 'Новый вариант' : lang === 'en' ? 'New Variant' : 'Täze gaýtalanmaýan wariant döret'}
-                      </span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    disabled={isGeneratingChallenge}
+                    onClick={() => void handleGenerateChallengeTest()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 cursor-pointer"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>
+                      {lang === 'ru' ? 'Новый вариант' : lang === 'en' ? 'New Variant' : 'Täze gaýtalanmaýan wariant döret'}
+                    </span>
+                  </button>
                 </div>
               </div>
 

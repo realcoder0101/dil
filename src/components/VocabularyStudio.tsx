@@ -1,17 +1,23 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
   Copy,
   Download,
+  Image as ImageIcon,
+  Layers,
   Loader2,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
+  Sparkles,
   Trash2,
+  Upload,
   Volume2,
   X,
 } from 'lucide-react';
+import { CURATED_WORD_PACKS, packToVocabWords, WORD_CATEGORIES } from '../data/wordPacks';
 import { getExampleTranslation, getWordMeaning } from '../i18n/offlineGlosses';
 import { getT } from '../i18n/translations';
 import {
@@ -19,15 +25,24 @@ import {
   CEFR_LEVELS,
   CEFRLevel,
   VocabWord,
+  WordCategory,
   WordExample,
   WordStatus,
 } from '../types';
+import { getWordSrsDisplay, isWordDueForReview } from '../utils/adaptiveEngine';
+import { apiPostJson } from '../utils/aiFetch';
+import { fetchWordImageDataUrlOnline } from '../utils/localizeSync';
 import { speakEnglish } from '../utils/speech';
 import {
   buildSyncBundle,
   downloadJsonFile,
   inferHeuristicCefrLevel,
 } from '../utils/storage';
+import {
+  compressImageFileToDataUrl,
+  getOfflineWordIllustrationSvgDataUrl,
+} from '../utils/wordIllustrations';
+import { SmartFlashcardsModal } from './SmartFlashcardsModal';
 
 interface VocabularyStudioProps {
   lang: AppLanguage;
@@ -36,8 +51,11 @@ interface VocabularyStudioProps {
   onChangeEnGlossMode?: (mode: AppLanguage) => void;
   isLocalizingWords?: boolean;
   onLocalizeMissingWords?: () => void;
+  isFetchingImages?: boolean;
+  onFetchMissingImages?: () => void;
   words: VocabWord[];
   isOnline: boolean;
+  canUseAi?: boolean;
   onAddWord: (word: VocabWord) => void;
   onUpdateWord: (word: VocabWord) => void;
   onToggleStatus: (id: string, nextStatus: WordStatus) => void;
@@ -52,8 +70,11 @@ export const VocabularyStudio: React.FC<VocabularyStudioProps> = ({
   onChangeEnGlossMode,
   isLocalizingWords = false,
   onLocalizeMissingWords,
+  isFetchingImages = false,
+  onFetchMissingImages,
   words,
   isOnline,
+  canUseAi,
   onAddWord,
   onUpdateWord,
   onToggleStatus,
@@ -62,6 +83,7 @@ export const VocabularyStudio: React.FC<VocabularyStudioProps> = ({
 }) => {
   const t = getT(lang);
   const effectiveMeaningLang = meaningLang ?? lang;
+  const aiReady = canUseAi ?? true;
 
   const [newWordInput, setNewWordInput] = useState('');
   const [contextInput, setContextInput] = useState('');
@@ -81,6 +103,10 @@ export const VocabularyStudio: React.FC<VocabularyStudioProps> = ({
   // List filter & selection
   const [filter, setFilter] = useState<'all' | 'unknown' | 'known'>('unknown');
   const [levelFilter, setLevelFilter] = useState<'ALL' | CEFRLevel>('ALL');
+  const [categoryFilter, setCategoryFilter] = useState<'ALL' | WordCategory>('ALL');
+  const [showFlashcards, setShowFlashcards] = useState(false);
+  const [showPackMenu, setShowPackMenu] = useState(false);
+  const [packNotice, setPackNotice] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string>(() => words[0]?.id ?? '');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -100,12 +126,16 @@ export const VocabularyStudio: React.FC<VocabularyStudioProps> = ({
   const [editPronunciationNote, setEditPronunciationNote] = useState('');
   const [editExamples, setEditExamples] = useState<WordExample[]>([]);
   const [editError, setEditError] = useState<string | null>(null);
+  const [isGeneratingImage, setIsGeneratingImage] = useState(false);
+  const [imageFeedback, setImageFeedback] = useState<string | null>(null);
+  const imageUploadRef = useRef<HTMLInputElement>(null);
 
   const filteredWords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return words.filter((w) => {
       if (filter !== 'all' && w.status !== filter) return false;
       if (levelFilter !== 'ALL' && w.level !== levelFilter) return false;
+      if (categoryFilter !== 'ALL' && (w.category || 'general') !== categoryFilter) return false;
       if (!q) return true;
       return (
         w.word.toLowerCase().includes(q) ||
@@ -115,7 +145,7 @@ export const VocabularyStudio: React.FC<VocabularyStudioProps> = ({
         getWordMeaning(w, effectiveMeaningLang).toLowerCase().includes(q)
       );
     });
-  }, [words, filter, levelFilter, searchQuery, effectiveMeaningLang]);
+  }, [words, filter, levelFilter, categoryFilter, searchQuery, effectiveMeaningLang]);
 
   const activeWord = useMemo(() => {
     return (
@@ -129,8 +159,16 @@ export const VocabularyStudio: React.FC<VocabularyStudioProps> = ({
 
   const unknownCount = words.filter((w) => w.status === 'unknown').length;
   const knownCount = words.filter((w) => w.status === 'known').length;
+  const dueSrsCount = useMemo(
+    () => words.filter((w) => isWordDueForReview(w)).length,
+    [words]
+  );
   const missingMultilangCount = useMemo(
     () => words.filter((w) => !w.russianTranslation?.trim() || !w.englishDefinition?.trim()).length,
+    [words]
+  );
+  const missingImagesCount = useMemo(
+    () => words.filter((w) => !w.imageUrl).length,
     [words]
   );
 
@@ -188,22 +226,12 @@ export const VocabularyStudio: React.FC<VocabularyStudioProps> = ({
       return;
     }
 
-    if (!isOnline) {
-      setErrorMsg(t.vocab.errOfflineAdd);
-      setShowManualForm(true);
-      return;
-    }
-
     setIsAnalyzing(true);
     try {
-      const res = await fetch('/api/word/analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          word: trimmed,
-          contextSentence: contextInput.trim() || undefined,
-          uiLang: lang,
-        }),
+      const res = await apiPostJson('/api/word/analyze', {
+        word: trimmed,
+        contextSentence: contextInput.trim() || undefined,
+        uiLang: lang,
       });
       const data = await res.json();
       if (!res.ok) {
@@ -233,7 +261,7 @@ export const VocabularyStudio: React.FC<VocabularyStudioProps> = ({
         wrongCount: 0,
         createdAt: now,
         updatedAt: now,
-        source: 'online',
+        source: isOnline ? 'online' : 'imported',
       };
 
       onAddWord(created);
@@ -241,6 +269,13 @@ export const VocabularyStudio: React.FC<VocabularyStudioProps> = ({
       setFilter('unknown');
       setNewWordInput('');
       setContextInput('');
+
+      // Auto-fetch real word photo or SVG illustration in background
+      void fetchWordImageDataUrlOnline(created, effectiveMeaningLang).then((imgRes) => {
+        if (imgRes.imageUrl) {
+          onUpdateWord({ ...created, imageUrl: imgRes.imageUrl, updatedAt: Date.now() });
+        }
+      });
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : t.vocab.errOfflineAdd
@@ -326,6 +361,55 @@ export const VocabularyStudio: React.FC<VocabularyStudioProps> = ({
     setEditError(null);
   };
 
+  const handleUploadWordImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !activeWord) return;
+    setImageFeedback(null);
+    try {
+      const dataUrl = await compressImageFileToDataUrl(file);
+      onUpdateWord({ ...activeWord, imageUrl: dataUrl, updatedAt: Date.now() });
+    } catch {
+      setImageFeedback('Surat ýüklenende näsazlyk boldy.');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleGenerateWordIllustration = async () => {
+    if (!activeWord) return;
+    setImageFeedback(null);
+    if (!isOnline) {
+      const fallbackSvg = getOfflineWordIllustrationSvgDataUrl(
+        activeWord.word,
+        activeWord.partOfSpeech,
+        activeWord.level
+      );
+      onUpdateWord({ ...activeWord, imageUrl: fallbackSvg, updatedAt: Date.now() });
+      setImageFeedback(t.vocab.imageFallbackOfflineNote);
+      return;
+    }
+    setIsGeneratingImage(true);
+    try {
+      const result = await fetchWordImageDataUrlOnline(activeWord, effectiveMeaningLang, false);
+      if (result.imageUrl) {
+        onUpdateWord({ ...activeWord, imageUrl: result.imageUrl, updatedAt: Date.now() });
+        setImageFeedback(null);
+      } else {
+        throw new Error(result.error || 'Surat tapylmady.');
+      }
+    } catch (err) {
+      const fallbackSvg = getOfflineWordIllustrationSvgDataUrl(
+        activeWord.word,
+        activeWord.partOfSpeech,
+        activeWord.level
+      );
+      onUpdateWord({ ...activeWord, imageUrl: fallbackSvg, updatedAt: Date.now() });
+      setImageFeedback(err instanceof Error ? err.message : t.vocab.imageFallbackOfflineNote);
+    } finally {
+      setIsGeneratingImage(false);
+    }
+  };
+
   return (
     <section className="mx-auto max-w-7xl space-y-6">
       {/* Add Word Bar */}
@@ -339,7 +423,35 @@ export const VocabularyStudio: React.FC<VocabularyStudioProps> = ({
               {t.vocab.subtitle}
             </p>
           </div>
-          <div className="flex items-center gap-4 text-xs">
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <button
+              type="button"
+              onClick={() => setShowFlashcards((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700 cursor-pointer dark:bg-emerald-500 dark:text-slate-950"
+            >
+              <Layers className="h-3.5 w-3.5" />
+              <span>
+                {lang === 'ru'
+                  ? `Умные карточки SRS (${dueSrsCount})`
+                  : lang === 'en'
+                  ? `Smart Flashcards SRS (${dueSrsCount})`
+                  : `Akylly SRS Kartlar (${dueSrsCount})`}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowPackMenu((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-200"
+            >
+              <Plus className="h-3.5 w-3.5 text-sky-500" />
+              <span>
+                {lang === 'ru'
+                  ? 'Тематические наборы'
+                  : lang === 'en'
+                  ? 'Word Packs'
+                  : 'Söz toparlary'}
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => setShowManualForm((v) => !v)}
@@ -356,6 +468,68 @@ export const VocabularyStudio: React.FC<VocabularyStudioProps> = ({
             </button>
           </div>
         </div>
+
+        {showPackMenu && (
+          <div className="mb-4 rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3 dark:border-slate-800 dark:bg-[#0B0F17]">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                {lang === 'ru'
+                  ? 'Готовые офлайн-коллекции (Academic, Business, Phrasal Verbs, Idioms...)'
+                  : lang === 'en'
+                  ? 'Curated Offline Word Collections (add straight to your deck)'
+                  : 'Taýýar offline söz toparlary (Academic, Business, Phrasal Verbs, Idioms...)'}
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowPackMenu(false)}
+                className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {CURATED_WORD_PACKS.map((pack) => (
+                <button
+                  key={pack.id}
+                  type="button"
+                  onClick={() => {
+                    const existingSet = new Set(words.map((w) => w.word.toLowerCase()));
+                    const candidates = packToVocabWords(pack).filter(
+                      (cw) => !existingSet.has(cw.word.toLowerCase())
+                    );
+                    for (const cw of candidates) onAddWord(cw);
+                    setCategoryFilter(pack.category);
+                    setFilter('all');
+                    setPackNotice(
+                      lang === 'ru'
+                        ? `Добавлено слов: ${candidates.length} (${pack.titleRu})`
+                        : lang === 'en'
+                        ? `Added ${candidates.length} words from ${pack.titleEn}`
+                        : `Goşulan söz sany: ${candidates.length} (${pack.titleTk})`
+                    );
+                  }}
+                  className="rounded-lg border border-slate-200 bg-white p-3 text-left hover:border-emerald-500/50 transition-colors cursor-pointer dark:border-slate-800 dark:bg-[#131924]"
+                >
+                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    {lang === 'ru' ? pack.titleRu : lang === 'en' ? pack.titleEn : pack.titleTk}
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2">
+                    {lang === 'ru'
+                      ? pack.descriptionRu
+                      : lang === 'en'
+                      ? pack.descriptionEn
+                      : pack.descriptionTk}
+                  </p>
+                </button>
+              ))}
+            </div>
+            {packNotice && (
+              <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                {packNotice}
+              </p>
+            )}
+          </div>
+        )}
 
         <form onSubmit={handleAnalyzeAndAdd} className="space-y-3">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
@@ -475,6 +649,16 @@ export const VocabularyStudio: React.FC<VocabularyStudioProps> = ({
         </form>
       </div>
 
+      {showFlashcards && (
+        <SmartFlashcardsModal
+          lang={lang}
+          meaningLang={effectiveMeaningLang}
+          words={words}
+          onUpdateWord={onUpdateWord}
+          onClose={() => setShowFlashcards(false)}
+        />
+      )}
+
       {/* Main Split Workspace: Left Word List + Right Rich Detail Inspector */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left List */}
@@ -491,10 +675,12 @@ export const VocabularyStudio: React.FC<VocabularyStudioProps> = ({
               />
             </div>
 
-            {/* EN-mode meaning switcher & missing translation sync */}
+            {/* EN-mode meaning switcher, missing translation sync & missing images batch fetch */}
             {(lang === 'en' ||
               isLocalizingWords ||
-              (isOnline && lang === 'ru' && missingMultilangCount > 0)) && (
+              isFetchingImages ||
+              ((aiReady && missingMultilangCount > 0) ||
+                (isOnline && missingImagesCount > 0))) && (
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                 {lang === 'en' && onChangeEnGlossMode && (
                   <div className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-[#0B0F17]">
@@ -518,21 +704,43 @@ export const VocabularyStudio: React.FC<VocabularyStudioProps> = ({
                   </div>
                 )}
 
-                {isOnline && (isLocalizingWords || missingMultilangCount > 0) && (
-                  <button
-                    type="button"
-                    disabled={isLocalizingWords}
-                    onClick={onLocalizeMissingWords}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 font-medium text-sky-700 hover:bg-sky-500/20 disabled:opacity-70 dark:text-sky-300 cursor-pointer"
-                  >
-                    {isLocalizingWords && <Loader2 className="h-3 w-3 animate-spin" />}
-                    <span>
-                      {isLocalizingWords
-                        ? t.vocab.syncingTranslations
-                        : `${t.vocab.translateMissingBtn} (${missingMultilangCount})`}
-                    </span>
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {aiReady && (isLocalizingWords || missingMultilangCount > 0) && (
+                    <button
+                      type="button"
+                      disabled={isLocalizingWords}
+                      onClick={onLocalizeMissingWords}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 font-medium text-sky-700 hover:bg-sky-500/20 disabled:opacity-70 dark:text-sky-300 cursor-pointer"
+                    >
+                      {isLocalizingWords && <Loader2 className="h-3 w-3 animate-spin" />}
+                      <span>
+                        {isLocalizingWords
+                          ? t.vocab.syncingTranslations
+                          : `${t.vocab.translateMissingBtn} (${missingMultilangCount})`}
+                      </span>
+                    </button>
+                  )}
+
+                  {isOnline && onFetchMissingImages && (isFetchingImages || missingImagesCount > 0) && (
+                    <button
+                      type="button"
+                      disabled={isFetchingImages}
+                      onClick={onFetchMissingImages}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 font-medium text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-70 dark:text-emerald-300 cursor-pointer"
+                    >
+                      {isFetchingImages ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <ImageIcon className="h-3 w-3" />
+                      )}
+                      <span>
+                        {isFetchingImages
+                          ? t.vocab.fetchingImagesBtn
+                          : `${t.vocab.fetchMissingImagesBtn} (${missingImagesCount})`}
+                      </span>
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -598,6 +806,35 @@ export const VocabularyStudio: React.FC<VocabularyStudioProps> = ({
                   }`}
                 >
                   {lvl}
+                </button>
+              ))}
+            </div>
+
+            {/* Category / Word Collection Filter */}
+            <div className="flex items-center gap-1 overflow-x-auto pb-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setCategoryFilter('ALL')}
+                className={`rounded-md px-2 py-1 shrink-0 cursor-pointer transition-colors ${
+                  categoryFilter === 'ALL'
+                    ? 'bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                    : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-[#1A2232]'
+                }`}
+              >
+                {t.vocab.allTab}
+              </button>
+              {WORD_CATEGORIES.map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setCategoryFilter(cat.id)}
+                  className={`rounded-md px-2 py-1 shrink-0 cursor-pointer transition-colors whitespace-nowrap ${
+                    categoryFilter === cat.id
+                      ? 'bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950 font-semibold'
+                      : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-[#1A2232]'
+                  }`}
+                >
+                  {lang === 'ru' ? cat.labelRu : lang === 'en' ? cat.labelEn : cat.labelTk}
                 </button>
               ))}
             </div>
@@ -944,6 +1181,26 @@ export const VocabularyStudio: React.FC<VocabularyStudioProps> = ({
                     <span className="tabular-nums font-mono">
                       {t.vocab.correctWrongLabel}: {activeWord.correctCount} / {activeWord.wrongCount}
                     </span>
+                    <span aria-hidden="true">·</span>
+                    {(() => {
+                      const srs = getWordSrsDisplay(activeWord, lang);
+                      return (
+                        <span
+                          className={
+                            srs.tone === 'amber'
+                              ? 'text-amber-600 dark:text-amber-400 font-medium'
+                              : srs.tone === 'emerald'
+                              ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                              : 'text-sky-600 dark:text-sky-400 font-medium'
+                          }
+                        >
+                          {srs.statusLabel} ({srs.dueLabel})
+                          {activeWord.avgResponseMs
+                            ? ` · ${(activeWord.avgResponseMs / 1000).toFixed(1)}s`
+                            : ''}
+                        </span>
+                      );
+                    })()}
                   </div>
                   <h2 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
                     {activeWord.word}
@@ -984,6 +1241,80 @@ export const VocabularyStudio: React.FC<VocabularyStudioProps> = ({
                   >
                     {t.vocab.slowListen}
                   </button>
+                </div>
+              </div>
+
+              {/* Word Visual Card (Offline SVG + Uploaded Photo + AI Illustration) */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-[#0B0F17]/70">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                  <div className="w-full sm:w-52 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-700">
+                    <img
+                      src={
+                        activeWord.imageUrl ||
+                        getOfflineWordIllustrationSvgDataUrl(
+                          activeWord.word,
+                          activeWord.partOfSpeech,
+                          activeWord.level
+                        )
+                      }
+                      alt={activeWord.word}
+                      className="h-32 w-full object-cover"
+                    />
+                  </div>
+                  <div className="flex-1 space-y-2.5">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      <ImageIcon className="h-3.5 w-3.5 text-emerald-500" />
+                      <span>{t.vocab.visualHeading}</span>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                      {t.vocab.visualHint}
+                    </p>
+                    <input
+                      ref={imageUploadRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleUploadWordImage}
+                      className="hidden"
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => imageUploadRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#131924] dark:text-slate-200 dark:hover:bg-[#1A2232] cursor-pointer"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        <span>{t.vocab.uploadImageBtn}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isGeneratingImage}
+                        onClick={handleGenerateWordIllustration}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-xs font-medium text-sky-700 hover:bg-sky-500/20 disabled:opacity-60 dark:text-sky-300 cursor-pointer"
+                      >
+                        {isGeneratingImage ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="h-3.5 w-3.5" />
+                        )}
+                        <span>{t.vocab.generateImageBtn}</span>
+                      </button>
+                      {activeWord.imageUrl && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateWord({ ...activeWord, imageUrl: undefined, updatedAt: Date.now() })
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-slate-500 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          <span>{t.vocab.resetImageBtn}</span>
+                        </button>
+                      )}
+                    </div>
+                    {imageFeedback && (
+                      <p className="text-xs text-rose-500">{imageFeedback}</p>
+                    )}
+                  </div>
                 </div>
               </div>
 

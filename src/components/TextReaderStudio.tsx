@@ -48,6 +48,8 @@ import {
   resolveGlossaryEntry,
   splitSentencesFallback,
 } from '../utils/storage';
+import { MistakeRecord, ReadingSpeedRecord, TopicStatRecord } from '../types';
+import { apiPostJson } from '../utils/aiFetch';
 
 interface TextReaderStudioProps {
   lang: AppLanguage;
@@ -57,11 +59,21 @@ interface TextReaderStudioProps {
   texts: AnalyzedText[];
   words: VocabWord[];
   isOnline: boolean;
+  canUseAi?: boolean;
   onAddText: (text: AnalyzedText) => void;
   onUpdateText: (text: AnalyzedText) => void;
   onDeleteText: (id: string) => void;
   onAddWordFromReader: (word: VocabWord) => void;
   onAddWordsBatch: (newWords: VocabWord[]) => number;
+  onRecordTopicResult?: (
+    topicKey: string,
+    topicName: string,
+    category: TopicStatRecord['category'],
+    correct: number,
+    total: number
+  ) => void;
+  onRecordMistakes?: (mistakes: MistakeRecord[]) => void;
+  onRecordReadingSpeed?: (record: ReadingSpeedRecord) => void;
 }
 
 interface TokenPart {
@@ -92,24 +104,33 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
   texts,
   words,
   isOnline,
+  canUseAi,
   onAddText,
   onUpdateText,
   onDeleteText,
   onAddWordFromReader,
   onAddWordsBatch,
+  onRecordTopicResult,
+  onRecordMistakes,
+  onRecordReadingSpeed,
 }) => {
   const t = getT(lang);
+  const aiReady = canUseAi ?? true;
   const effectiveMeaningLang = meaningLang ?? lang;
   const effectiveSentenceLang: AppLanguage =
     lang === 'en' ? (enGlossMode || 'tk') : lang;
+  const loc = (tk: string, ru: string, en: string) =>
+    lang === 'ru' ? ru : lang === 'en' ? en : tk;
 
   const [selectedTextId, setSelectedTextId] = useState<string>(
     () => texts[0]?.id ?? ''
   );
+  const [levelFilter, setLevelFilter] = useState<'ALL' | CEFRLevel>('ALL');
   const [showNewComposer, setShowNewComposer] = useState<boolean>(
     () => texts.length === 0
   );
   const [titleInput, setTitleInput] = useState('');
+  const [levelInput, setLevelInput] = useState<'AUTO' | CEFRLevel>('AUTO');
   const [rawInput, setRawInput] = useState('');
   const [autoAddVocab, setAutoAddVocab] = useState(true);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -117,6 +138,8 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
   const [isAddingBatch, setIsAddingBatch] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [batchNotice, setBatchNotice] = useState<string | null>(null);
+  const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>({});
+  const [quizChecked, setQuizChecked] = useState(false);
 
   // Search filter inside reader sentences
   const [readerSearch, setReaderSearch] = useState('');
@@ -138,6 +161,13 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
   const readingFlagRef = useRef(false);
   const [speechRate, setSpeechRate] = useState<number>(0.95);
   const [showPerSentenceTk, setShowPerSentenceTk] = useState<boolean>(true);
+  const [noTranslationMode, setNoTranslationMode] = useState<boolean>(false);
+  const [readingTimerStart, setReadingTimerStart] = useState<number | null>(null);
+  const [lastMeasuredWpm, setLastMeasuredWpm] = useState<number | null>(null);
+  const [paragraphAnalyses, setParagraphAnalyses] = useState<
+    Array<{ index: number; mainIdea: string; keyTerms: string[] }>
+  >([]);
+  const [isAnalyzingParagraphs, setIsAnalyzingParagraphs] = useState<boolean>(false);
 
   // Viewport-positioned hover tooltip (never clipped inside scroll container)
   const [hoveredWord, setHoveredWord] = useState<{
@@ -168,9 +198,20 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
     };
   }, []);
 
+  const filteredTexts = useMemo(() => {
+    if (levelFilter === 'ALL') return texts;
+    return texts.filter((tItem) => (tItem.level || 'B1') === levelFilter);
+  }, [texts, levelFilter]);
+
   const activeText = useMemo(() => {
-    return texts.find((tItem) => tItem.id === selectedTextId) || texts[0] || null;
-  }, [texts, selectedTextId]);
+    return (
+      filteredTexts.find((tItem) => tItem.id === selectedTextId) ||
+      filteredTexts[0] ||
+      texts.find((tItem) => tItem.id === selectedTextId) ||
+      texts[0] ||
+      null
+    );
+  }, [filteredTexts, texts, selectedTextId]);
 
   const filteredSentences = useMemo(() => {
     if (!activeText) return [];
@@ -307,17 +348,13 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
     targetText: AnalyzedText,
     tokensToFill: string[]
   ): Promise<AnalyzedText> => {
-    if (!isOnline || tokensToFill.length === 0) return targetText;
+    if (!aiReady || tokensToFill.length === 0) return targetText;
     setIsFillingGlossary(true);
     try {
-      const res = await fetch('/api/glossary/batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          tokens: tokensToFill,
-          context: targetText.rawText.slice(0, 1200),
-          uiLang: lang,
-        }),
+      const res = await apiPostJson('/api/glossary/batch', {
+        tokens: tokensToFill,
+        context: targetText.rawText.slice(0, 1200),
+        uiLang: lang,
       });
       const data = await res.json();
       if (!res.ok) {
@@ -344,27 +381,27 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
   };
 
   useEffect(() => {
-    if (!activeText || !isOnline || missingGlossaryTokens.length === 0) return;
+    if (!activeText || !aiReady || missingGlossaryTokens.length === 0) return;
     if (autoFilledTextIdsRef.current.has(activeText.id)) return;
     autoFilledTextIdsRef.current.add(activeText.id);
     void fillMissingTokensForText(activeText, missingGlossaryTokens);
-  }, [activeText?.id, isOnline, missingGlossaryTokens.length]);
+  }, [activeText?.id, aiReady, missingGlossaryTokens.length]);
 
-  // Localize existing text sentences & glossary into TK/RU/EN when online
+  // Complete missing/truncated sentences and localize TK/RU/EN when online
   useEffect(() => {
-    if (!activeText || !isOnline) return;
-    if (
-      lang !== 'ru' &&
-      lang !== 'en' &&
-      effectiveMeaningLang !== 'ru' &&
-      effectiveMeaningLang !== 'en'
-    ) {
-      return;
-    }
+    if (!activeText || !aiReady) return;
     if (localizedTextIdsRef.current.has(activeText.id)) return;
+
+    const rawSentences =
+      activeText.source !== 'starter' && activeText.rawText
+        ? splitSentencesFallback(activeText.rawText)
+        : [];
+    const hasTruncatedSentences =
+      rawSentences.length > activeText.sentences.length + 2;
 
     const glossaryVals = Object.values(activeText.glossary || {});
     const needsSentences =
+      hasTruncatedSentences ||
       !activeText.fullTranslation?.trim() ||
       !activeText.fullTranslationRu?.trim() ||
       !activeText.fullTranslationEn?.trim() ||
@@ -376,7 +413,22 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
     if (!needsSentences && !needsGlossaryLoc) return;
 
     localizedTextIdsRef.current.add(activeText.id);
-    const targetText = activeText;
+    let targetText = activeText;
+    if (hasTruncatedSentences) {
+      const existingByEn = new Map<string, SentencePair>();
+      for (const s of activeText.sentences) {
+        const k = s.en.trim().toLowerCase();
+        if (k && (s.tk?.trim() || s.ru?.trim())) {
+          existingByEn.set(k, s);
+        }
+      }
+      targetText = {
+        ...activeText,
+        sentences: rawSentences.map(
+          (en) => existingByEn.get(en.trim().toLowerCase()) || { en, tk: '' }
+        ),
+      };
+    }
 
     void (async () => {
       try {
@@ -386,77 +438,42 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
         // silent fallback
       }
     })();
-  }, [activeText?.id, isOnline, lang, effectiveMeaningLang]);
+  }, [activeText?.id, aiReady, lang, effectiveMeaningLang]);
 
   const handleAnalyzeText = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = normalizePdfText(rawInput);
     const hasScannedOcr = scannedPageImages.length > 0 && isOnline;
-    if (!cleaned && !hasScannedOcr) return;
+    if (!cleaned && !hasScannedOcr) {
+      if (scannedPageImages.length > 0 && !isOnline) {
+        setErrorMsg(t.reader.offlineBadge);
+      }
+      return;
+    }
     setErrorMsg(null);
     setBatchNotice(null);
 
-    if (!isOnline) {
-      if (scannedPageImages.length > 0 && cleaned.startsWith('[Scanned')) {
-        setErrorMsg(t.reader.offlineBadge);
-        return;
-      }
-      const sentences: SentencePair[] = splitSentencesFallback(cleaned).map((en) => ({
-        en,
-        tk: t.reader.offlineBadge,
-      }));
-      const created: AnalyzedText = {
-        id: `t-${Date.now()}`,
-        title: titleInput.trim() || `Offline (${new Date().toLocaleDateString()})`,
-        rawText: cleaned,
-        fullTranslation: t.reader.offlineBadge,
-        sentences,
-        glossary: {},
-        createdAt: Date.now(),
-        source: 'imported',
-      };
-      onAddText(created);
-      if (autoAddVocab) {
-        const { created: newVocabs } = glossaryEntriesToVocabWords(created, words);
-        if (newVocabs.length > 0) {
-          const addedCount = onAddWordsBatch(newVocabs);
-          setBatchNotice(`+${addedCount}`);
-        }
-      }
-      setSelectedTextId(created.id);
-      setShowNewComposer(false);
-      setRawInput('');
-      setTitleInput('');
-      setPdfFile(null);
-      setScannedPageImages([]);
-      setReaderSearch('');
+    if (scannedPageImages.length > 0 && !isOnline && cleaned.startsWith('[Scanned')) {
+      setErrorMsg(t.reader.offlineBadge);
       return;
     }
 
     setIsAnalyzing(true);
     try {
       let data: Record<string, unknown>;
-      if (scannedPageImages.length > 0) {
-        const res = await fetch('/api/pdf/ocr-analyze', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            images: scannedPageImages,
-            title: titleInput.trim() || undefined,
-            uiLang: lang,
-          }),
+      if (hasScannedOcr) {
+        const res = await apiPostJson('/api/pdf/ocr-analyze', {
+          images: scannedPageImages,
+          title: titleInput.trim() || undefined,
+          uiLang: lang,
         });
         data = await res.json();
         if (!res.ok) throw new Error(String(data.error || 'PDF OCR error'));
       } else {
-        const res = await fetch('/api/text/analyze', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            text: cleaned,
-            title: titleInput.trim() || undefined,
-            uiLang: lang,
-          }),
+        const res = await apiPostJson('/api/text/analyze', {
+          text: cleaned,
+          title: titleInput.trim() || undefined,
+          uiLang: lang,
         });
         data = await res.json();
         if (!res.ok) throw new Error(String(data.error || 'Text analysis error'));
@@ -464,10 +481,17 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
 
       const finalRaw = String(data.rawText || cleaned);
       const glossaryMap = mapServerGlossary(data.glossaryEntries);
+      const resolvedLevel: CEFRLevel =
+        levelInput !== 'AUTO'
+          ? levelInput
+          : CEFR_LEVELS.includes(data.level as CEFRLevel)
+          ? (data.level as CEFRLevel)
+          : 'B1';
 
       const created: AnalyzedText = {
         id: `t-${Date.now()}`,
         title: String(data.title || titleInput.trim() || 'Analyzed Text'),
+        level: resolvedLevel,
         rawText: finalRaw,
         fullTranslation: String(data.fullTranslation || ''),
         fullTranslationRu: data.fullTranslationRu
@@ -480,6 +504,9 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
           ? (data.sentences as SentencePair[])
           : splitSentencesFallback(finalRaw).map((en) => ({ en, tk: '' })),
         glossary: glossaryMap,
+        comprehensionQuestions: Array.isArray(data.comprehensionQuestions)
+          ? (data.comprehensionQuestions as AnalyzedText['comprehensionQuestions'])
+          : undefined,
         createdAt: Date.now(),
         source: 'online',
       };
@@ -501,6 +528,8 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
       setScannedPageImages([]);
       setInspectedWord(null);
       setReaderSearch('');
+      setQuizAnswers({});
+      setQuizChecked(false);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Error');
     } finally {
@@ -514,7 +543,7 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
     setBatchNotice(null);
     try {
       let workingText = activeText;
-      if (isOnline && missingGlossaryTokens.length > 0) {
+      if (aiReady && missingGlossaryTokens.length > 0) {
         workingText = await fillMissingTokensForText(activeText, missingGlossaryTokens);
       }
 
@@ -639,17 +668,13 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
       return;
     }
 
-    if (isOnline) {
+    if (aiReady) {
       setIsEnrichingWord(true);
       try {
-        const res = await fetch('/api/word/analyze', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            word: targetWord,
-            contextSentence: inspectedWord.contextSentence,
-            uiLang: lang,
-          }),
+        const res = await apiPostJson('/api/word/analyze', {
+          word: targetWord,
+          contextSentence: inspectedWord.contextSentence,
+          uiLang: lang,
         });
         const data = await res.json();
         if (res.ok) {
@@ -798,7 +823,7 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
               {t.reader.composerTitle}
             </h2>
             <span className="text-xs text-slate-500 dark:text-slate-400">
-              {isOnline ? t.reader.onlineBadge : t.reader.offlineBadge}
+              {aiReady ? t.reader.onlineBadge : t.reader.offlineBadge}
             </span>
           </div>
 
@@ -883,13 +908,28 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
             )}
           </div>
 
-          <input
-            type="text"
-            value={titleInput}
-            onChange={(e) => setTitleInput(e.target.value)}
-            placeholder={t.reader.titlePlaceholder}
-            className="w-full rounded-lg border border-slate-300 bg-slate-50 px-4 py-2.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
-          />
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <input
+              type="text"
+              value={titleInput}
+              onChange={(e) => setTitleInput(e.target.value)}
+              placeholder={t.reader.titlePlaceholder}
+              className="sm:col-span-3 rounded-lg border border-slate-300 bg-slate-50 px-4 py-2.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+            />
+            <select
+              value={levelInput}
+              onChange={(e) => setLevelInput(e.target.value as 'AUTO' | CEFRLevel)}
+              aria-label={t.vocab.cefrLevelLabel}
+              className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-2.5 text-sm font-mono text-slate-900 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0F17] dark:text-slate-100"
+            >
+              <option value="AUTO">{t.reader.autoLevelLabel}</option>
+              {CEFR_LEVELS.map((lvl) => (
+                <option key={lvl} value={lvl}>
+                  {lvl}
+                </option>
+              ))}
+            </select>
+          </div>
 
           <textarea
             rows={7}
@@ -938,7 +978,7 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                 </>
               ) : (
                 <span>
-                  {isOnline ? t.reader.analyzeSubmit : t.reader.offlineSubmit}
+                  {aiReady ? t.reader.analyzeSubmit : t.reader.offlineSubmit}
                 </span>
               )}
             </button>
@@ -946,35 +986,82 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
         </form>
       )}
 
-      {/* Saved Texts Switcher */}
+      {/* CEFR Level Filter & Saved Texts Switcher */}
       {texts.length > 0 && (
-        <div className="flex items-center gap-2 overflow-x-auto pb-1">
-          {texts.map((textItem) => {
-            const active = activeText?.id === textItem.id;
-            return (
-              <button
-                key={textItem.id}
-                type="button"
-                onClick={() => {
-                  stopSpeaking();
-                  readingFlagRef.current = false;
-                  setIsReadingAll(false);
-                  setActiveSentenceIdx(null);
-                  setSelectedTextId(textItem.id);
-                  setInspectedWord(null);
-                  setBatchNotice(null);
-                  setReaderSearch('');
-                }}
-                className={`rounded-lg border px-3.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                  active
-                    ? 'border-emerald-500/60 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-semibold'
-                    : 'border-slate-200 bg-white text-slate-600 hover:text-slate-900 dark:border-slate-800 dark:bg-[#131924] dark:text-slate-400 dark:hover:text-slate-100'
-                }`}
-              >
-                {textItem.title}
-              </button>
-            );
-          })}
+        <div className="space-y-2.5">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 text-xs font-mono">
+            <button
+              type="button"
+              onClick={() => setLevelFilter('ALL')}
+              className={`rounded-md px-2.5 py-1.5 shrink-0 cursor-pointer transition-colors ${
+                levelFilter === 'ALL'
+                  ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950 font-semibold'
+                  : 'bg-white border border-slate-200 text-slate-600 hover:text-slate-900 dark:bg-[#131924] dark:border-slate-800 dark:text-slate-400'
+              }`}
+            >
+              {t.vocab.allLevels} ({texts.length})
+            </button>
+            {CEFR_LEVELS.map((lvl) => {
+              const count = texts.filter((item) => (item.level || 'B1') === lvl).length;
+              return (
+                <button
+                  key={lvl}
+                  type="button"
+                  onClick={() => setLevelFilter(lvl)}
+                  className={`rounded-md px-2.5 py-1.5 shrink-0 cursor-pointer transition-colors ${
+                    levelFilter === lvl
+                      ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950 font-semibold'
+                      : 'bg-white border border-slate-200 text-slate-600 hover:text-slate-900 dark:bg-[#131924] dark:border-slate-800 dark:text-slate-400'
+                  }`}
+                >
+                  {lvl} {count > 0 ? `(${count})` : ''}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            {filteredTexts.length === 0 ? (
+              <span className="text-xs text-slate-500 dark:text-slate-400 py-1.5">
+                {t.reader.noTextsForLevel}
+              </span>
+            ) : (
+              filteredTexts.map((textItem) => {
+                const active = activeText?.id === textItem.id;
+                return (
+                  <button
+                    key={textItem.id}
+                    type="button"
+                    onClick={() => {
+                      stopSpeaking();
+                      readingFlagRef.current = false;
+                      setIsReadingAll(false);
+                      setActiveSentenceIdx(null);
+                      setSelectedTextId(textItem.id);
+                      setInspectedWord(null);
+                      setBatchNotice(null);
+                      setReaderSearch('');
+                      setQuizAnswers({});
+                      setQuizChecked(false);
+                      setReadingTimerStart(null);
+                      setLastMeasuredWpm(null);
+                      setParagraphAnalyses([]);
+                    }}
+                    className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      active
+                        ? 'border-emerald-500/60 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-semibold'
+                        : 'border-slate-200 bg-white text-slate-600 hover:text-slate-900 dark:border-slate-800 dark:bg-[#131924] dark:text-slate-400 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    <span className="font-mono text-[10px] font-bold text-sky-600 dark:text-sky-400">
+                      {textItem.level || 'B1'}
+                    </span>
+                    <span>{textItem.title}</span>
+                  </button>
+                );
+              })
+            )}
+          </div>
         </div>
       )}
 
@@ -987,9 +1074,14 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
               {/* Reader Controls Bar */}
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 mb-4 dark:border-slate-800">
                 <div className="min-w-0">
-                  <h2 className="font-display text-xl font-semibold text-slate-900 dark:text-slate-50 truncate">
-                    {activeText.title}
-                  </h2>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[11px] font-bold text-sky-700 dark:text-sky-300">
+                      {activeText.level || 'B1'}
+                    </span>
+                    <h2 className="font-display text-xl font-semibold text-slate-900 dark:text-slate-50 truncate">
+                      {activeText.title}
+                    </h2>
+                  </div>
                   <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                     {activeText.sentences.length} {t.reader.sentencesCount}
                   </p>
@@ -1041,7 +1133,112 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                     <span>{t.reader.sentenceTranslationToggle}</span>
                   </button>
 
-                  {isOnline && (missingGlossaryTokens.length > 0 || isFillingGlossary) && (
+                  <button
+                    type="button"
+                    onClick={() => setNoTranslationMode((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold cursor-pointer transition-colors ${
+                      noTranslationMode
+                        ? 'border-amber-500 bg-amber-500/15 text-amber-800 dark:text-amber-200'
+                        : 'border-slate-300 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-[#1A2232]'
+                    }`}
+                  >
+                    <span>
+                      {noTranslationMode
+                        ? loc('Terjimesiz: AÇYK', 'Без перевода: ВКЛ', 'No-Translation: ON')
+                        : loc('Terjimesiz tertip', 'Режим без перевода', 'No-Translation Mode')}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!readingTimerStart) {
+                        setReadingTimerStart(Date.now());
+                        setLastMeasuredWpm(null);
+                      } else {
+                        const secs = Math.max(3, Math.round((Date.now() - readingTimerStart) / 1000));
+                        const wc = Math.max(10, (activeText.rawText || activeText.sentences.map((s) => s.en).join(' ')).trim().split(/\s+/).length);
+                        const wpm = Math.round((wc / secs) * 60);
+                        setLastMeasuredWpm(wpm);
+                        setReadingTimerStart(null);
+                        onRecordReadingSpeed?.({
+                          id: `rspd-${Date.now()}`,
+                          textId: activeText.id,
+                          textTitle: activeText.title,
+                          level: activeText.level || 'B1',
+                          wordCount: wc,
+                          durationSec: secs,
+                          wpm,
+                          timestamp: Date.now(),
+                        });
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-mono font-semibold cursor-pointer ${
+                      readingTimerStart
+                        ? 'border-rose-500 bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                        : 'border-slate-300 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-[#1A2232]'
+                    }`}
+                  >
+                    <span>
+                      {readingTimerStart
+                        ? loc('Okap boldum (WPM)', 'Завершить (WPM)', 'Finish Read (WPM)')
+                        : lastMeasuredWpm
+                        ? `${lastMeasuredWpm} WPM`
+                        : loc('Tizlik ölçäp oka', 'Замер скорости (WPM)', 'Track WPM')}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isAnalyzingParagraphs}
+                    onClick={async () => {
+                      setIsAnalyzingParagraphs(true);
+                      try {
+                        if (aiReady) {
+                          const res = await apiPostJson('/api/reader/paragraphs', {
+                            title: activeText.title,
+                            text: activeText.rawText || activeText.sentences.map((s) => s.en).join(' '),
+                            uiLang: lang,
+                          });
+                          const data = await res.json();
+                          if (res.ok && Array.isArray(data?.paragraphs) && data.paragraphs.length > 0) {
+                            setParagraphAnalyses(data.paragraphs);
+                            return;
+                          }
+                        }
+                        // Offline deterministic fallback per chunk of 3-4 sentences
+                        const chunks: Array<{ index: number; mainIdea: string; keyTerms: string[] }> = [];
+                        const sents = activeText.sentences;
+                        for (let i = 0; i < sents.length; i += 3) {
+                          const slice = sents.slice(i, i + 3);
+                          const lead = slice[0]?.en || '';
+                          const tokens = Array.from(
+                            new Set(
+                              slice
+                                .map((x) => x.en)
+                                .join(' ')
+                                .toLowerCase()
+                                .match(/\b[a-z]{5,}\b/g) || []
+                            )
+                          ).slice(0, 4);
+                          chunks.push({
+                            index: Math.floor(i / 3) + 1,
+                            mainIdea: lead,
+                            keyTerms: tokens,
+                          });
+                        }
+                        setParagraphAnalyses(chunks);
+                      } finally {
+                        setIsAnalyzingParagraphs(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-[#1A2232] cursor-pointer"
+                  >
+                    {isAnalyzingParagraphs && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    <span>{loc('Abzas seljermesi', 'Анализ абзацев', 'Paragraph Analysis')}</span>
+                  </button>
+
+                  {aiReady && (missingGlossaryTokens.length > 0 || isFillingGlossary) && (
                     <button
                       type="button"
                       disabled={isFillingGlossary}
@@ -1227,6 +1424,7 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                         </div>
 
                         {showPerSentenceTk &&
+                          (!noTranslationMode || quizChecked) &&
                           effectiveSentenceLang !== 'en' &&
                           localizedSentTranslation && (
                             <p className="mt-2 border-t border-slate-200/80 pt-2 text-sm text-slate-600 dark:border-slate-800 dark:text-slate-400 leading-relaxed">
@@ -1257,7 +1455,7 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                       <p className="mt-0.5 text-sm font-semibold text-emerald-700 dark:text-emerald-300">
                         {inspectedWord.entry
                           ? getGlossaryMeaning(inspectedWord.entry, effectiveMeaningLang)
-                          : isOnline
+                          : aiReady
                           ? t.reader.notFoundOnline
                           : t.reader.notFoundOffline}
                       </p>
@@ -1299,7 +1497,7 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                   ) : (
                     <button
                       type="button"
-                      disabled={isEnrichingWord || (!inspectedWord.entry && !isOnline)}
+                      disabled={isEnrichingWord || (!inspectedWord.entry && !aiReady)}
                       onClick={() => void handleAddInspectedToUnknown()}
                       className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 dark:bg-emerald-500 dark:text-slate-950 cursor-pointer"
                     >
@@ -1316,15 +1514,193 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                 </div>
               )}
 
-              {/* Full Translation Below */}
-              <div className="mt-6 border-t border-slate-200 pt-5 dark:border-slate-800">
-                <h3 className="text-xs font-semibold tracking-wide text-slate-500 dark:text-slate-400 mb-2">
-                  {t.reader.fullTranslationHeading}
-                </h3>
-                <p className="text-sm sm:text-base leading-relaxed text-slate-800 dark:text-slate-200 whitespace-pre-line">
-                  {getTextFullTranslation(activeText, effectiveMeaningLang)}
-                </p>
-              </div>
+              {/* Paragraph Main-Idea Analysis */}
+              {paragraphAnalyses.length > 0 && (
+                <div className="mt-5 border-t border-slate-200 pt-4 space-y-2.5 dark:border-slate-800">
+                  <h3 className="text-xs font-semibold tracking-wide uppercase text-slate-500 dark:text-slate-400">
+                    {loc('Abzaslaryň esasy pikiri', 'Главные мысли абзацев', 'Paragraph Main-Idea Breakdown')}
+                  </h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {paragraphAnalyses.map((p) => (
+                      <div
+                        key={p.index}
+                        className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-xs space-y-1.5 dark:border-slate-800 dark:bg-[#0B0F17]/70"
+                      >
+                        <p className="font-mono font-bold text-sky-700 dark:text-sky-300">
+                          §{p.index}
+                        </p>
+                        <p className="text-slate-800 dark:text-slate-200 leading-relaxed">
+                          {p.mainIdea}
+                        </p>
+                        {p.keyTerms.length > 0 && (
+                          <p className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400">
+                            {p.keyTerms.join(' · ')}
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Full Translation Below (hidden while No-Translation Mode is active before quiz check) */}
+              {(!noTranslationMode || quizChecked) && (
+                <div className="mt-6 border-t border-slate-200 pt-5 dark:border-slate-800">
+                  <h3 className="text-xs font-semibold tracking-wide text-slate-500 dark:text-slate-400 mb-2">
+                    {t.reader.fullTranslationHeading}
+                  </h3>
+                  <p className="text-sm sm:text-base leading-relaxed text-slate-800 dark:text-slate-200 whitespace-pre-line">
+                    {getTextFullTranslation(activeText, effectiveMeaningLang)}
+                  </p>
+                </div>
+              )}
+
+              {/* Reading Comprehension Check */}
+              {activeText.comprehensionQuestions &&
+                activeText.comprehensionQuestions.length > 0 && (
+                  <div className="mt-6 border-t border-slate-200 pt-5 space-y-4 dark:border-slate-800">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold tracking-wide uppercase text-slate-500 dark:text-slate-400">
+                        {t.reader.comprehensionHeading}
+                      </h3>
+                      {quizChecked && (
+                        <span className="font-mono text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                          {
+                            activeText.comprehensionQuestions.filter(
+                              (q) => quizAnswers[q.id] === q.correctIndex
+                            ).length
+                          }{' '}
+                          / {activeText.comprehensionQuestions.length}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="space-y-4">
+                      {activeText.comprehensionQuestions.map((q, qIdx) => {
+                        const picked = quizAnswers[q.id];
+                        const explanation =
+                          effectiveMeaningLang === 'ru'
+                            ? q.explanationRu || q.explanationTk
+                            : effectiveMeaningLang === 'en'
+                            ? q.explanationEn || q.explanationTk
+                            : q.explanationTk;
+                        return (
+                          <div
+                            key={q.id}
+                            className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5 dark:border-slate-800 dark:bg-[#0B0F17]/60"
+                          >
+                            <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                              {qIdx + 1}. {q.question}
+                            </p>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {q.options.map((opt, optIdx) => {
+                                const isPicked = picked === optIdx;
+                                const isRight = q.correctIndex === optIdx;
+                                let btnStyle =
+                                  'border-slate-200 bg-white text-slate-700 hover:border-slate-400 dark:border-slate-700 dark:bg-[#131924] dark:text-slate-300';
+                                if (quizChecked) {
+                                  if (isRight) {
+                                    btnStyle =
+                                      'border-emerald-500 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 font-semibold';
+                                  } else if (isPicked && !isRight) {
+                                    btnStyle =
+                                      'border-rose-500 bg-rose-500/15 text-rose-700 dark:text-rose-300';
+                                  }
+                                } else if (isPicked) {
+                                  btnStyle =
+                                    'border-sky-500 bg-sky-500/15 text-sky-800 dark:text-sky-200 font-semibold';
+                                }
+
+                                return (
+                                  <button
+                                    key={optIdx}
+                                    type="button"
+                                    disabled={quizChecked}
+                                    onClick={() =>
+                                      setQuizAnswers((prev) => ({ ...prev, [q.id]: optIdx }))
+                                    }
+                                    className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors cursor-pointer ${btnStyle}`}
+                                  >
+                                    {opt}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            {quizChecked && explanation && (
+                              <p className="text-xs text-slate-600 dark:text-slate-400">
+                                {explanation}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {!quizChecked ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQuizChecked(true);
+                            const qs = activeText.comprehensionQuestions || [];
+                            if (qs.length > 0) {
+                              const correctCount = qs.filter(
+                                (q) => quizAnswers[q.id] === q.correctIndex
+                              ).length;
+                              if (onRecordTopicResult) {
+                                onRecordTopicResult(
+                                  `reading-${activeText.level || 'B1'}`,
+                                  `Reading (${activeText.level || 'B1'})`,
+                                  'vocab',
+                                  correctCount,
+                                  qs.length
+                                );
+                              }
+                              if (onRecordMistakes) {
+                                const now = Date.now();
+                                const wrongItems: MistakeRecord[] = qs
+                                  .filter((q) => quizAnswers[q.id] !== q.correctIndex)
+                                  .map((q, idx) => ({
+                                    id: `m-read-${now}-${idx}-${q.id}`,
+                                    skill: 'reading',
+                                    topic: `${activeText.title} (${activeText.level || 'B1'})`,
+                                    itemPrompt: q.question,
+                                    userAnswer:
+                                      quizAnswers[q.id] !== undefined
+                                        ? q.options[quizAnswers[q.id]] || '—'
+                                        : '—',
+                                    expectedAnswer: q.options[q.correctIndex] || '',
+                                    explanation:
+                                      effectiveMeaningLang === 'ru'
+                                        ? q.explanationRu || q.explanationTk
+                                        : effectiveMeaningLang === 'en'
+                                        ? q.explanationEn || q.explanationTk
+                                        : q.explanationTk,
+                                    timestamp: now,
+                                  }));
+                                if (wrongItems.length > 0) onRecordMistakes(wrongItems);
+                              }
+                            }
+                          }}
+                          className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 cursor-pointer"
+                        >
+                          {t.reader.checkQuizBtn}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQuizAnswers({});
+                            setQuizChecked(false);
+                          }}
+                          className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-[#1A2232] cursor-pointer"
+                        >
+                          {t.reader.resetQuizBtn}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
 
               {/* Export & Delete Text Footer */}
               <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 dark:border-slate-800">
@@ -1443,17 +1819,23 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                   </div>
                 ) : (
                   <p className="text-sm text-slate-600 dark:text-slate-400">
-                    {isOnline ? t.reader.notFoundOnline : t.reader.notFoundOffline}
+                    {aiReady ? t.reader.notFoundOnline : t.reader.notFoundOffline}
                   </p>
                 )}
 
-                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-400">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600 dark:border-slate-800 dark:bg-[#0B0F17] dark:text-slate-400 space-y-1.5">
                   <span className="font-medium text-slate-800 dark:text-slate-200">
                     {t.reader.contextSentenceLabel}
                   </span>
-                  <p className="mt-1 leading-relaxed">
+                  <p className="leading-relaxed">
                     {inspectedWord.contextSentence}
                   </p>
+                  {inspectedWord.entry?.partOfSpeech && (
+                    <p className="text-[11px] text-sky-700 dark:text-sky-300">
+                      {loc('Kontekst roly:', 'Роль в контексте:', 'Contextual role:')}{' '}
+                      <strong>{inspectedWord.entry.partOfSpeech}</strong>
+                    </p>
+                  )}
                 </div>
 
                 {existingWordStatus ? (
@@ -1469,7 +1851,7 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
                 ) : (
                   <button
                     type="button"
-                    disabled={isEnrichingWord || (!inspectedWord.entry && !isOnline)}
+                    disabled={isEnrichingWord || (!inspectedWord.entry && !aiReady)}
                     onClick={() => void handleAddInspectedToUnknown()}
                     className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 transition-colors cursor-pointer dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
                   >
@@ -1509,7 +1891,9 @@ export const TextReaderStudio: React.FC<TextReaderStudioProps> = ({
           className="pointer-events-none fixed z-50 max-w-xs rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-xl dark:border-slate-700 dark:bg-[#1A2232]"
         >
           <span className="block font-semibold text-emerald-700 dark:text-emerald-300">
-            {hoveredWord.entry
+            {noTranslationMode && !quizChecked
+              ? loc('Terjimesiz tertip işjeň', 'Режим без перевода', 'No-Translation active')
+              : hoveredWord.entry
               ? getGlossaryMeaning(hoveredWord.entry, effectiveMeaningLang)
               : t.reader.hoverNoTranslation}
           </span>

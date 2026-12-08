@@ -1,21 +1,33 @@
 import {
+  AdaptiveState,
   AnalyzedText,
   AppLanguage,
+  BackupSnapshot,
   CEFRLevel,
+  CefrExamAttempt,
+  CefrExamPaper,
   DailyTasksState,
   DilciSyncBundle,
   GrammarChallengeAttempt,
   GrammarChallengeTest,
   GrammarProgressData,
   GrammarQuestion,
+  ListeningItem,
+  MistakeRecord,
+  OllamaConfig,
+  ReadingSpeedRecord,
   SentencePair,
   StudyTimeData,
   SyncPreferences,
   TestResultRecord,
+  ToeflAttemptRecord,
   TopicStatRecord,
   VocabWord,
+  WordCategory,
   WordGlossaryEntry,
+  WritingSubmission,
 } from '../types';
+import { computeBundleChecksum, verifyBundleChecksum } from './backupCrypto';
 import {
   OFFLINE_EN_GLOSS,
   OFFLINE_RU_GLOSS,
@@ -28,10 +40,46 @@ import {
   STARTER_WORDS,
 } from '../data/starterData';
 import { STARTER_CHALLENGE_TESTS } from '../data/starterChallengeTests';
+import { CEFR_LEVEL_EXAMS, STARTER_LISTENING_ITEMS } from '../data/skillsCurriculum';
+import { saveWordImagesToIdb } from './wordImageStore';
+
+function safeSetItem(key: string, value: string): boolean {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch {
+    try {
+      // Free space from optional backup snapshots if origin quota is tight
+      if (key !== 'dilci_backup_snapshots_v1') {
+        const rawSnaps = localStorage.getItem('dilci_backup_snapshots_v1');
+        if (rawSnaps) {
+          const parsed = JSON.parse(rawSnaps);
+          if (Array.isArray(parsed) && parsed.length > 1) {
+            localStorage.setItem('dilci_backup_snapshots_v1', JSON.stringify(parsed.slice(0, 1)));
+          } else {
+            localStorage.removeItem('dilci_backup_snapshots_v1');
+          }
+        }
+      }
+      localStorage.setItem(key, value);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
 
 const KEYS = {
   words: 'dilci_words_v1',
   texts: 'dilci_texts_v1',
+  listeningItems: 'dilci_listening_v1',
+  writingSubmissions: 'dilci_writing_submissions_v1',
+  cefrExamPapers: 'dilci_cefr_exam_papers_v1',
+  cefrExamAttempts: 'dilci_cefr_exam_attempts_v1',
+  toeflAttempts: 'dilci_toefl_attempts_v1',
+  readingSpeedLogs: 'dilci_reading_speed_v1',
+  adaptiveState: 'dilci_adaptive_state_v1',
+  backupSnapshots: 'dilci_backup_snapshots_v1',
   grammar: 'dilci_grammar_v1',
   history: 'dilci_history_v1',
   theme: 'dilci_theme',
@@ -42,6 +90,8 @@ const KEYS = {
   challengeAttempts: 'dilci_challenge_attempts_v1',
   topicStats: 'dilci_topic_stats_v1',
   dailyTasks: 'dilci_daily_tasks_v1',
+  mistakes: 'dilci_mistakes_v1',
+  ollamaConfig: 'dilci_ollama_config_v1',
   enGlossMode: 'dilci_en_gloss_mode_v1',
   enGamePromptLang: 'dilci_en_game_prompt_lang_v1',
 };
@@ -221,7 +271,30 @@ export function loadWords(): VocabWord[] {
 }
 
 export function saveWords(words: VocabWord[]): void {
-  localStorage.setItem(KEYS.words, JSON.stringify(words));
+  // Always persist images in IndexedDB (large quota, never fails on 5MB localStorage limit)
+  void saveWordImagesToIdb(words);
+
+  const totalImageBytes = words.reduce(
+    (sum, w) => sum + (typeof w.imageUrl === 'string' ? w.imageUrl.length : 0),
+    0
+  );
+
+  // If images are small enough, keep them inline in localStorage too; otherwise store lean words in localStorage
+  if (totalImageBytes <= 1_200_000) {
+    try {
+      localStorage.setItem(KEYS.words, JSON.stringify(words));
+      return;
+    } catch {
+      // Fall through to compact localStorage write
+    }
+  }
+
+  const compactWords = words.map((w) =>
+    typeof w.imageUrl === 'string' && w.imageUrl.length > 400 && w.imageUrl.startsWith('data:image/')
+      ? { ...w, imageUrl: undefined }
+      : w
+  );
+  safeSetItem(KEYS.words, JSON.stringify(compactWords));
 }
 
 export function loadTexts(): AnalyzedText[] {
@@ -242,6 +315,11 @@ export function loadTexts(): AnalyzedText[] {
       const baseText: AnalyzedText = starter
         ? {
             ...t,
+            level: t.level || starter.level,
+            comprehensionQuestions:
+              Array.isArray(t.comprehensionQuestions) && t.comprehensionQuestions.length > 0
+                ? t.comprehensionQuestions
+                : starter.comprehensionQuestions,
             fullTranslationRu: t.fullTranslationRu || starter.fullTranslationRu,
             fullTranslationEn: t.fullTranslationEn || starter.fullTranslationEn,
             sentences: (t.sentences || []).map((s, idx) => ({
@@ -263,6 +341,7 @@ export function loadTexts(): AnalyzedText[] {
 
       const enriched = enrichTextOfflineTranslations(baseText);
       if (
+        enriched.level !== t.level ||
         enriched.fullTranslationRu !== t.fullTranslationRu ||
         enriched.fullTranslationEn !== t.fullTranslationEn ||
         enriched.sentences.some((s, idx) => s.ru !== t.sentences?.[idx]?.ru)
@@ -271,6 +350,14 @@ export function loadTexts(): AnalyzedText[] {
       }
       return enriched;
     });
+
+    const existingIds = new Set(hydrated.map((t) => t.id));
+    for (const st of STARTER_TEXTS) {
+      if (!existingIds.has(st.id)) {
+        hydrated.push(st);
+        changed = true;
+      }
+    }
 
     if (changed) {
       try {
@@ -287,14 +374,105 @@ export function loadTexts(): AnalyzedText[] {
 }
 
 export function saveTexts(texts: AnalyzedText[]): void {
-  localStorage.setItem(KEYS.texts, JSON.stringify(texts));
+  safeSetItem(KEYS.texts, JSON.stringify(texts));
+}
+
+export function loadListeningItems(): ListeningItem[] {
+  try {
+    const raw = localStorage.getItem(KEYS.listeningItems);
+    if (!raw) {
+      localStorage.setItem(KEYS.listeningItems, JSON.stringify(STARTER_LISTENING_ITEMS));
+      return STARTER_LISTENING_ITEMS;
+    }
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return STARTER_LISTENING_ITEMS;
+    const byId = new Set(parsed.map((item: ListeningItem) => item.id));
+    const merged = [...parsed];
+    let changed = false;
+    for (const starter of STARTER_LISTENING_ITEMS) {
+      if (!byId.has(starter.id)) {
+        merged.push(starter);
+        changed = true;
+      }
+    }
+    if (changed) {
+      try {
+        localStorage.setItem(KEYS.listeningItems, JSON.stringify(merged));
+      } catch {
+        // ignore quota errors
+      }
+    }
+    return merged;
+  } catch {
+    return STARTER_LISTENING_ITEMS;
+  }
+}
+
+export function saveListeningItems(items: ListeningItem[]): void {
+  safeSetItem(KEYS.listeningItems, JSON.stringify(items));
+}
+
+export function loadWritingSubmissions(): WritingSubmission[] {
+  try {
+    const raw = localStorage.getItem(KEYS.writingSubmissions);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveWritingSubmissions(items: WritingSubmission[]): void {
+  safeSetItem(KEYS.writingSubmissions, JSON.stringify(items));
+}
+
+export function loadCefrExamPapers(): CefrExamPaper[] {
+  try {
+    const raw = localStorage.getItem(KEYS.cefrExamPapers);
+    if (!raw) {
+      localStorage.setItem(KEYS.cefrExamPapers, JSON.stringify(CEFR_LEVEL_EXAMS));
+      return CEFR_LEVEL_EXAMS;
+    }
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return CEFR_LEVEL_EXAMS;
+    const byId = new Set(parsed.map((p: CefrExamPaper) => p.id));
+    const merged = [...parsed];
+    for (const starter of CEFR_LEVEL_EXAMS) {
+      if (!byId.has(starter.id)) {
+        merged.push(starter);
+      }
+    }
+    return merged;
+  } catch {
+    return CEFR_LEVEL_EXAMS;
+  }
+}
+
+export function saveCefrExamPapers(papers: CefrExamPaper[]): void {
+  safeSetItem(KEYS.cefrExamPapers, JSON.stringify(papers));
+}
+
+export function loadCefrExamAttempts(): CefrExamAttempt[] {
+  try {
+    const raw = localStorage.getItem(KEYS.cefrExamAttempts);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveCefrExamAttempts(attempts: CefrExamAttempt[]): void {
+  safeSetItem(KEYS.cefrExamAttempts, JSON.stringify(attempts));
 }
 
 export function loadGrammarQuestions(): GrammarQuestion[] {
   try {
     const raw = localStorage.getItem(KEYS.grammar);
     if (!raw) {
-      localStorage.setItem(KEYS.grammar, JSON.stringify(STARTER_GRAMMAR_QUESTIONS));
+      safeSetItem(KEYS.grammar, JSON.stringify(STARTER_GRAMMAR_QUESTIONS));
       return STARTER_GRAMMAR_QUESTIONS;
     }
     const parsed = JSON.parse(raw);
@@ -305,7 +483,7 @@ export function loadGrammarQuestions(): GrammarQuestion[] {
 }
 
 export function saveGrammarQuestions(questions: GrammarQuestion[]): void {
-  localStorage.setItem(KEYS.grammar, JSON.stringify(questions));
+  safeSetItem(KEYS.grammar, JSON.stringify(questions));
 }
 
 export function loadHistory(): TestResultRecord[] {
@@ -320,7 +498,7 @@ export function loadHistory(): TestResultRecord[] {
 }
 
 export function saveHistory(records: TestResultRecord[]): void {
-  localStorage.setItem(KEYS.history, JSON.stringify(records));
+  safeSetItem(KEYS.history, JSON.stringify(records));
 }
 
 export function mergeTestHistory(
@@ -360,7 +538,7 @@ export function loadStudyTime(): StudyTimeData {
 }
 
 export function saveStudyTime(data: StudyTimeData): void {
-  localStorage.setItem(KEYS.studyTime, JSON.stringify(data));
+  safeSetItem(KEYS.studyTime, JSON.stringify(data));
 }
 
 export function loadGrammarProgress(): GrammarProgressData {
@@ -389,7 +567,7 @@ export function loadGrammarProgress(): GrammarProgressData {
 }
 
 export function saveGrammarProgress(data: GrammarProgressData): void {
-  localStorage.setItem(KEYS.grammarProgress, JSON.stringify(data));
+  safeSetItem(KEYS.grammarProgress, JSON.stringify(data));
 }
 
 function getChallengePromptSignature(test: Pick<GrammarChallengeTest, 'unitId' | 'difficulty' | 'sections'>): string {
@@ -403,7 +581,7 @@ export function loadChallengeTests(): GrammarChallengeTest[] {
   try {
     const raw = localStorage.getItem(KEYS.challengeTests);
     if (!raw) {
-      localStorage.setItem(KEYS.challengeTests, JSON.stringify(STARTER_CHALLENGE_TESTS));
+      safeSetItem(KEYS.challengeTests, JSON.stringify(STARTER_CHALLENGE_TESTS));
       return STARTER_CHALLENGE_TESTS;
     }
     const parsed = JSON.parse(raw);
@@ -422,7 +600,7 @@ export function loadChallengeTests(): GrammarChallengeTest[] {
 }
 
 export function saveChallengeTests(tests: GrammarChallengeTest[]): void {
-  localStorage.setItem(KEYS.challengeTests, JSON.stringify(tests));
+  safeSetItem(KEYS.challengeTests, JSON.stringify(tests));
 }
 
 export function loadChallengeAttempts(): GrammarChallengeAttempt[] {
@@ -437,7 +615,7 @@ export function loadChallengeAttempts(): GrammarChallengeAttempt[] {
 }
 
 export function saveChallengeAttempts(attempts: GrammarChallengeAttempt[]): void {
-  localStorage.setItem(KEYS.challengeAttempts, JSON.stringify(attempts));
+  safeSetItem(KEYS.challengeAttempts, JSON.stringify(attempts));
 }
 
 export function mergeStudyTimeData(
@@ -504,7 +682,7 @@ export function loadTheme(): 'dark' | 'light' {
 }
 
 export function saveTheme(theme: 'dark' | 'light'): void {
-  localStorage.setItem(KEYS.theme, theme);
+  safeSetItem(KEYS.theme, theme);
   if (theme === 'dark') {
     document.documentElement.classList.add('dark');
   } else {
@@ -567,6 +745,178 @@ export function saveEnGamePromptLang(lang: 'tk' | 'ru'): void {
   }
 }
 
+export function loadToeflAttempts(): ToeflAttemptRecord[] {
+  try {
+    const raw = localStorage.getItem(KEYS.toeflAttempts);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveToeflAttempts(items: ToeflAttemptRecord[]): void {
+  try {
+    localStorage.setItem(KEYS.toeflAttempts, JSON.stringify(items.slice(0, 60)));
+  } catch {
+    // ignore quota
+  }
+}
+
+export function loadReadingSpeedLogs(): ReadingSpeedRecord[] {
+  try {
+    const raw = localStorage.getItem(KEYS.readingSpeedLogs);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveReadingSpeedLogs(items: ReadingSpeedRecord[]): void {
+  try {
+    localStorage.setItem(KEYS.readingSpeedLogs, JSON.stringify(items.slice(0, 80)));
+  } catch {
+    // ignore quota
+  }
+}
+
+export function getDefaultAdaptiveState(): AdaptiveState {
+  return {
+    lastActiveTab: 'vocabulary',
+    lastLessonTitle: 'Vocabulary & SRS',
+    targetToeflBand: 5.0,
+    dailyGoalMinutes: 25,
+    streakDays: 1,
+    lastStudyDateKey: toLocalDateKey(new Date()),
+    unlockedAchievements: [],
+    pendingBackgroundSyncCount: 0,
+  };
+}
+
+export function loadAdaptiveState(): AdaptiveState {
+  const def = getDefaultAdaptiveState();
+  try {
+    const raw = localStorage.getItem(KEYS.adaptiveState);
+    if (!raw) return def;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return def;
+    return {
+      ...def,
+      ...parsed,
+      unlockedAchievements: Array.isArray(parsed.unlockedAchievements)
+        ? parsed.unlockedAchievements
+        : [],
+    };
+  } catch {
+    return def;
+  }
+}
+
+export function saveAdaptiveState(state: AdaptiveState): void {
+  try {
+    localStorage.setItem(KEYS.adaptiveState, JSON.stringify(state));
+  } catch {
+    // ignore quota
+  }
+}
+
+export function loadBackupSnapshots(): BackupSnapshot[] {
+  try {
+    const raw = localStorage.getItem(KEYS.backupSnapshots);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveBackupSnapshots(items: BackupSnapshot[]): void {
+  try {
+    localStorage.setItem(KEYS.backupSnapshots, JSON.stringify(items.slice(0, 8)));
+  } catch {
+    // ignore quota
+  }
+}
+
+export const DEFAULT_OLLAMA_CONFIG: OllamaConfig = {
+  enabled: false,
+  providerMode: 'auto',
+  baseUrl: 'http://127.0.0.1:11434',
+  model: 'gemma3:4b',
+};
+
+export function loadOllamaConfig(): OllamaConfig {
+  try {
+    const raw = localStorage.getItem(KEYS.ollamaConfig);
+    if (!raw) return DEFAULT_OLLAMA_CONFIG;
+    const parsed = JSON.parse(raw) as Partial<OllamaConfig>;
+    const mode =
+      parsed.providerMode === 'ollama' ||
+      parsed.providerMode === 'gemini' ||
+      parsed.providerMode === 'auto'
+        ? parsed.providerMode
+        : 'auto';
+    return {
+      enabled: Boolean(parsed.enabled),
+      providerMode: mode,
+      baseUrl: typeof parsed.baseUrl === 'string' && parsed.baseUrl.trim() ? parsed.baseUrl.trim() : DEFAULT_OLLAMA_CONFIG.baseUrl,
+      model: typeof parsed.model === 'string' && parsed.model.trim() ? parsed.model.trim() : DEFAULT_OLLAMA_CONFIG.model,
+    };
+  } catch {
+    return DEFAULT_OLLAMA_CONFIG;
+  }
+}
+
+export function saveOllamaConfig(cfg: OllamaConfig): void {
+  try {
+    localStorage.setItem(KEYS.ollamaConfig, JSON.stringify(cfg));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function loadMistakes(): MistakeRecord[] {
+  try {
+    const raw = localStorage.getItem(KEYS.mistakes);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveMistakes(mistakes: MistakeRecord[]): void {
+  try {
+    localStorage.setItem(KEYS.mistakes, JSON.stringify(mistakes.slice(0, 300)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function mergeMistakes(
+  current: MistakeRecord[],
+  incoming?: MistakeRecord[]
+): MistakeRecord[] {
+  if (!incoming || !incoming.length) return current;
+  const byId = new Map<string, MistakeRecord>();
+  for (const m of current) {
+    if (m && m.id) byId.set(m.id, m);
+  }
+  for (const m of incoming) {
+    if (m && m.id && !byId.has(m.id)) {
+      byId.set(m.id, m);
+    }
+  }
+  return Array.from(byId.values())
+    .sort((a, b) => b.timestamp - a.timestamp)
+    .slice(0, 300);
+}
+
 export function loadTopicStats(): Record<string, TopicStatRecord> {
   try {
     const raw = localStorage.getItem(KEYS.topicStats);
@@ -579,7 +929,7 @@ export function loadTopicStats(): Record<string, TopicStatRecord> {
 }
 
 export function saveTopicStats(stats: Record<string, TopicStatRecord>): void {
-  localStorage.setItem(KEYS.topicStats, JSON.stringify(stats));
+  safeSetItem(KEYS.topicStats, JSON.stringify(stats));
 }
 
 export function mergeTopicStats(
@@ -644,7 +994,7 @@ export function loadDailyTasksState(): DailyTasksState {
 }
 
 export function saveDailyTasksState(state: DailyTasksState): void {
-  localStorage.setItem(KEYS.dailyTasks, JSON.stringify(state));
+  safeSetItem(KEYS.dailyTasks, JSON.stringify(state));
 }
 
 export function mergeDailyTasksState(
@@ -674,20 +1024,127 @@ export function mergeDailyTasksState(
 }
 
 export function normalizePdfText(input: string): string {
-  return input
+  const lines = input
     .replace(/\r\n/g, '\n')
     .replace(/-\n([a-zA-Z])/g, '$1')
-    .replace(/([^\.\!\?\:\n])\n([a-z0-9])/g, '$1 $2')
-    .replace(/\n{2,}/g, '\n\n')
-    .replace(/[ \t]+/g, ' ')
-    .trim();
+    .split('\n');
+
+  const rebuilt: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const cur = lines[i].replace(/[ \t]+/g, ' ').trim();
+    if (!cur) {
+      if (rebuilt.length && rebuilt[rebuilt.length - 1] !== '') rebuilt.push('');
+      continue;
+    }
+    if (rebuilt.length === 0 || rebuilt[rebuilt.length - 1] === '') {
+      rebuilt.push(cur);
+      continue;
+    }
+    const prev = rebuilt[rebuilt.length - 1];
+    const prevEndsSentence = /[.!?…:]["'’”)]*$/.test(prev);
+    const prevIsHeading =
+      /^(chapter|unit|lesson|part|section)\b/i.test(prev) &&
+      prev.length < 70 &&
+      !/[,;]$/.test(prev);
+    if (prevEndsSentence || prevIsHeading) {
+      rebuilt.push(cur);
+    } else {
+      rebuilt[rebuilt.length - 1] = `${prev} ${cur}`;
+    }
+  }
+  return rebuilt.join('\n').trim();
 }
 
 export function splitSentencesFallback(text: string): string[] {
   const cleaned = normalizePdfText(text);
   if (!cleaned) return [];
-  const matches = cleaned.match(/[^.!?]+(?:[.!?]+["']?|$)/g);
-  return (matches ?? [cleaned]).map((s) => s.trim()).filter(Boolean);
+  const paragraphs = cleaned
+    .split(/\n+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const sentences: string[] = [];
+  const abbrevRe = /\b(?:Mr|Mrs|Ms|Dr|Prof|St|Sr|Jr|vs|etc|e\.g|i\.e|No|p|pp)\.$/i;
+
+  for (const para of paragraphs) {
+    let start = 0;
+    for (let i = 0; i < para.length; i++) {
+      const ch = para[i];
+      if (ch === '.' || ch === '!' || ch === '?' || ch === '…') {
+        let end = i;
+        while (
+          end + 1 < para.length &&
+          (para[end + 1] === '.' ||
+            para[end + 1] === '!' ||
+            para[end + 1] === '?' ||
+            para[end + 1] === '…')
+        ) {
+          end++;
+        }
+        if (
+          ch === '.' &&
+          end === i &&
+          i > 0 &&
+          /\d/.test(para[i - 1]) &&
+          /\d/.test(para[i + 1] || '')
+        ) {
+          continue;
+        }
+        if (ch === '…' || (ch === '.' && end - i >= 2)) {
+          const hasClosingQuoteBefore = /['’”"]/.test(para[end + 1] || '');
+          if (!hasClosingQuoteBefore) {
+            i = end;
+            continue;
+          }
+        }
+        let closeIdx = end + 1;
+        while (closeIdx < para.length && /['’”"\)\]]/.test(para[closeIdx])) {
+          closeIdx++;
+        }
+        if (closeIdx >= para.length) {
+          const piece = para.slice(start).trim();
+          if (piece) sentences.push(piece);
+          start = para.length;
+          break;
+        }
+        if (/\s/.test(para[closeIdx])) {
+          const candidateUpToEnd = para.slice(start, end + 1);
+          if (ch === '.' && abbrevRe.test(candidateUpToEnd)) {
+            i = end;
+            continue;
+          }
+          let nextNonSpace = closeIdx;
+          while (nextNonSpace < para.length && /\s/.test(para[nextNonSpace])) nextNonSpace++;
+          const nextChar = para[nextNonSpace] || '';
+          const prevCharBeforeWS = para[closeIdx - 1];
+          const closedQuote = /['’”"]/.test(prevCharBeforeWS);
+          if (closedQuote && /[a-z]/.test(nextChar)) {
+            i = closeIdx - 1;
+            continue;
+          }
+          if (
+            closedQuote &&
+            /^(?:I\s+(?:say|said|ask|asked|reply|replied|tell|told|call|called|answer|answered|begin|began|whisper|shout|cry|cried)|[A-Z][a-z]+\s+(?:says|said|asks|asked|replies|replied|tells|told))\b/.test(
+              para.slice(nextNonSpace)
+            )
+          ) {
+            i = closeIdx - 1;
+            continue;
+          }
+          if (/[A-Z0-9‘“"\(\[]/.test(nextChar) || nextChar === "'") {
+            const piece = para.slice(start, closeIdx).trim();
+            if (piece) sentences.push(piece);
+            start = nextNonSpace;
+            i = nextNonSpace - 1;
+            continue;
+          }
+        }
+        i = end;
+      }
+    }
+    const tail = para.slice(start).trim();
+    if (tail) sentences.push(tail);
+  }
+  return sentences;
 }
 
 export function normalizeAnswerForOfflineMatch(text: string): string {
@@ -911,8 +1368,15 @@ export function glossaryEntriesToVocabWords(
 
 export function buildSyncBundle(options: {
   type: DilciSyncBundle['type'];
+  packName?: string;
   words?: VocabWord[];
   texts?: AnalyzedText[];
+  listeningItems?: ListeningItem[];
+  writingSubmissions?: WritingSubmission[];
+  cefrExamPapers?: CefrExamPaper[];
+  cefrExamAttempts?: CefrExamAttempt[];
+  toeflAttempts?: ToeflAttemptRecord[];
+  readingSpeedLogs?: ReadingSpeedRecord[];
   grammarQuestions?: GrammarQuestion[];
   challengeTests?: GrammarChallengeTest[];
   challengeAttempts?: GrammarChallengeAttempt[];
@@ -921,6 +1385,8 @@ export function buildSyncBundle(options: {
   grammarProgress?: GrammarProgressData;
   topicStats?: Record<string, TopicStatRecord>;
   dailyTasks?: DailyTasksState;
+  mistakes?: MistakeRecord[];
+  adaptiveState?: AdaptiveState;
   preferences?: SyncPreferences;
 }): DilciSyncBundle {
   const enrichedWords = options.words
@@ -930,12 +1396,20 @@ export function buildSyncBundle(options: {
     ? options.texts.map((t) => enrichTextOfflineTranslations(t))
     : undefined;
 
-  return {
+  const base: DilciSyncBundle = {
     dilciSync: 2,
+    bundleVersion: 2,
     type: options.type,
+    ...(options.packName ? { packName: options.packName } : {}),
     exportedAt: new Date().toISOString(),
     ...(enrichedWords ? { words: enrichedWords } : {}),
     ...(enrichedTexts ? { texts: enrichedTexts } : {}),
+    ...(options.listeningItems ? { listeningItems: options.listeningItems } : {}),
+    ...(options.writingSubmissions ? { writingSubmissions: options.writingSubmissions } : {}),
+    ...(options.cefrExamPapers ? { cefrExamPapers: options.cefrExamPapers } : {}),
+    ...(options.cefrExamAttempts ? { cefrExamAttempts: options.cefrExamAttempts } : {}),
+    ...(options.toeflAttempts ? { toeflAttempts: options.toeflAttempts } : {}),
+    ...(options.readingSpeedLogs ? { readingSpeedLogs: options.readingSpeedLogs } : {}),
     ...(options.grammarQuestions ? { grammarQuestions: options.grammarQuestions } : {}),
     ...(options.challengeTests ? { challengeTests: options.challengeTests } : {}),
     ...(options.challengeAttempts ? { challengeAttempts: options.challengeAttempts } : {}),
@@ -944,7 +1418,13 @@ export function buildSyncBundle(options: {
     ...(options.grammarProgress ? { grammarProgress: options.grammarProgress } : {}),
     ...(options.topicStats ? { topicStats: options.topicStats } : {}),
     ...(options.dailyTasks ? { dailyTasks: options.dailyTasks } : {}),
+    ...(options.mistakes ? { mistakes: options.mistakes } : {}),
+    ...(options.adaptiveState ? { adaptiveState: options.adaptiveState } : {}),
     ...(options.preferences ? { preferences: options.preferences } : {}),
+  };
+  return {
+    ...base,
+    checksum: computeBundleChecksum(base),
   };
 }
 
@@ -961,6 +1441,17 @@ export function downloadJsonFile(data: unknown, filename: string): void {
   URL.revokeObjectURL(url);
 }
 
+const VALID_WORD_CATEGORIES = new Set<WordCategory>([
+  'general',
+  'academic',
+  'business',
+  'daily',
+  'phrasal_verbs',
+  'idioms',
+  'collocations',
+  'word_families',
+]);
+
 function normalizeImportedWord(raw: Partial<VocabWord>): VocabWord | null {
   const wordStr = String(raw.word ?? '').trim();
   if (!wordStr) return null;
@@ -970,6 +1461,10 @@ function normalizeImportedWord(raw: Partial<VocabWord>): VocabWord | null {
     word: wordStr,
     partOfSpeech: raw.partOfSpeech || 'söz',
     level: normalizeCefr(raw.level, wordStr),
+    category:
+      raw.category && VALID_WORD_CATEGORIES.has(raw.category)
+        ? raw.category
+        : undefined,
     turkmenTranslation: raw.turkmenTranslation || '',
     russianTranslation: raw.russianTranslation || undefined,
     englishDefinition: raw.englishDefinition || undefined,
@@ -978,13 +1473,19 @@ function normalizeImportedWord(raw: Partial<VocabWord>): VocabWord | null {
     phoneticGuide: raw.phoneticGuide || '',
     pronunciationNote: raw.pronunciationNote || '',
     examples: Array.isArray(raw.examples) ? raw.examples : [],
+    imageUrl: typeof raw.imageUrl === 'string' && raw.imageUrl ? raw.imageUrl : undefined,
     status: raw.status === 'known' ? 'known' : 'unknown',
     correctCount: typeof raw.correctCount === 'number' ? raw.correctCount : 0,
     wrongCount: typeof raw.wrongCount === 'number' ? raw.wrongCount : 0,
     lastTestedAt: raw.lastTestedAt,
-    createdAt: raw.createdAt || now,
-    updatedAt: now,
-    source: 'imported',
+    nextReviewAt: typeof raw.nextReviewAt === 'number' ? raw.nextReviewAt : undefined,
+    intervalDays: typeof raw.intervalDays === 'number' ? raw.intervalDays : undefined,
+    easeFactor: typeof raw.easeFactor === 'number' ? raw.easeFactor : undefined,
+    avgResponseMs: typeof raw.avgResponseMs === 'number' ? raw.avgResponseMs : undefined,
+    contextUsedCount: typeof raw.contextUsedCount === 'number' ? raw.contextUsedCount : undefined,
+    createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : now,
+    updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : now,
+    source: raw.source === 'starter' ? 'starter' : 'imported',
   };
   return enrichWordOfflineTranslations(base);
 }
@@ -995,12 +1496,16 @@ function normalizeImportedText(raw: Partial<AnalyzedText>): AnalyzedText | null 
   const base: AnalyzedText = {
     id: raw.id || `t-${now}`,
     title: raw.title || 'Import edilen tekst',
+    level: raw.level ? normalizeCefr(raw.level, raw.title || '') : undefined,
     rawText: raw.rawText,
     fullTranslation: raw.fullTranslation || '',
     fullTranslationRu: raw.fullTranslationRu || undefined,
     fullTranslationEn: raw.fullTranslationEn || undefined,
     sentences: raw.sentences,
     glossary: raw.glossary && typeof raw.glossary === 'object' ? raw.glossary : {},
+    comprehensionQuestions: Array.isArray(raw.comprehensionQuestions)
+      ? raw.comprehensionQuestions
+      : undefined,
     createdAt: raw.createdAt || now,
     source: 'imported',
   };
@@ -1047,6 +1552,11 @@ function mergeTwoTexts(existing: AnalyzedText, incoming: AnalyzedText): Analyzed
     ...incoming,
     id: existing.id,
     title: incoming.title || existing.title,
+    level: incoming.level || existing.level,
+    comprehensionQuestions:
+      incoming.comprehensionQuestions?.length
+        ? incoming.comprehensionQuestions
+        : existing.comprehensionQuestions,
     fullTranslation: incoming.fullTranslation || existing.fullTranslation,
     fullTranslationRu: incoming.fullTranslationRu || existing.fullTranslationRu,
     fullTranslationEn: incoming.fullTranslationEn || existing.fullTranslationEn,
@@ -1065,17 +1575,27 @@ export interface SyncImportSummary {
   addedChallengeTests: number;
   addedChallengeAttempts: number;
   addedHistory: number;
+  checksumStatus?: 'valid' | 'mismatch' | 'none';
   nextWords: VocabWord[];
   nextTexts: AnalyzedText[];
   nextGrammar: GrammarQuestion[];
   nextChallengeTests: GrammarChallengeTest[];
   nextChallengeAttempts: GrammarChallengeAttempt[];
+  importedListeningItems?: ListeningItem[];
+  importedWritingSubmissions?: WritingSubmission[];
+  importedCefrExamPapers?: CefrExamPaper[];
+  importedCefrExamAttempts?: CefrExamAttempt[];
+  importedToeflAttempts?: ToeflAttemptRecord[];
+  importedReadingSpeedLogs?: ReadingSpeedRecord[];
   importedHistory?: TestResultRecord[];
   importedStudyTime?: StudyTimeData;
   importedGrammarProgress?: GrammarProgressData;
   importedTopicStats?: Record<string, TopicStatRecord>;
   importedDailyTasks?: DailyTasksState;
+  importedMistakes?: MistakeRecord[];
+  importedAdaptiveState?: AdaptiveState;
   importedPreferences?: SyncPreferences;
+  importMode?: 'merge' | 'mirror';
 }
 
 export function parseAndMergeSyncJson(
@@ -1084,20 +1604,37 @@ export function parseAndMergeSyncJson(
   currentTexts: AnalyzedText[],
   currentGrammar: GrammarQuestion[],
   currentChallengeTests: GrammarChallengeTest[] = [],
-  currentChallengeAttempts: GrammarChallengeAttempt[] = []
+  currentChallengeAttempts: GrammarChallengeAttempt[] = [],
+  mode: 'merge' | 'mirror' = 'merge'
 ): SyncImportSummary {
   const parsed = JSON.parse(jsonString.trim());
+
+  let checksumStatus: SyncImportSummary['checksumStatus'] = 'none';
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    const check = verifyBundleChecksum(parsed as Record<string, unknown>);
+    if (check.hasChecksum) {
+      checksumStatus = check.valid ? 'valid' : 'mismatch';
+    }
+  }
 
   let incomingWords: VocabWord[] = [];
   let incomingTexts: AnalyzedText[] = [];
   let incomingGrammar: GrammarQuestion[] = [];
   let incomingChallengeTests: GrammarChallengeTest[] = [];
   let incomingChallengeAttempts: GrammarChallengeAttempt[] = [];
+  let incomingListeningItems: ListeningItem[] = [];
+  let incomingWritingSubmissions: WritingSubmission[] = [];
+  let incomingCefrExamPapers: CefrExamPaper[] = [];
+  let incomingCefrExamAttempts: CefrExamAttempt[] = [];
+  let incomingToeflAttempts: ToeflAttemptRecord[] = [];
+  let incomingReadingSpeedLogs: ReadingSpeedRecord[] = [];
   let incomingHistory: TestResultRecord[] = [];
   let importedStudyTime: StudyTimeData | undefined;
   let importedGrammarProgress: GrammarProgressData | undefined;
   let importedTopicStats: Record<string, TopicStatRecord> | undefined;
   let importedDailyTasks: DailyTasksState | undefined;
+  let importedMistakes: MistakeRecord[] | undefined;
+  let importedAdaptiveState: AdaptiveState | undefined;
   let importedPreferences: SyncPreferences | undefined;
 
   if (Array.isArray(parsed)) {
@@ -1124,6 +1661,42 @@ export function parseAndMergeSyncJson(
       incomingTexts = parsed.texts
         .map((t: Partial<AnalyzedText>) => normalizeImportedText(t))
         .filter((t: AnalyzedText | null): t is AnalyzedText => Boolean(t));
+    }
+    if (Array.isArray(parsed.listeningItems)) {
+      incomingListeningItems = parsed.listeningItems.filter(
+        (l: unknown): l is ListeningItem =>
+          Boolean(l && typeof l === 'object' && 'transcript' in l && 'questions' in l)
+      );
+    }
+    if (Array.isArray(parsed.writingSubmissions)) {
+      incomingWritingSubmissions = parsed.writingSubmissions.filter(
+        (w: unknown): w is WritingSubmission =>
+          Boolean(w && typeof w === 'object' && 'userText' in w && 'scorePct' in w)
+      );
+    }
+    if (Array.isArray(parsed.cefrExamPapers)) {
+      incomingCefrExamPapers = parsed.cefrExamPapers.filter(
+        (p: unknown): p is CefrExamPaper =>
+          Boolean(p && typeof p === 'object' && 'questions' in p && 'targetLevel' in p)
+      );
+    }
+    if (Array.isArray(parsed.cefrExamAttempts)) {
+      incomingCefrExamAttempts = parsed.cefrExamAttempts.filter(
+        (a: unknown): a is CefrExamAttempt =>
+          Boolean(a && typeof a === 'object' && 'examId' in a && 'scorePct' in a)
+      );
+    }
+    if (Array.isArray(parsed.toeflAttempts)) {
+      incomingToeflAttempts = parsed.toeflAttempts.filter(
+        (a: unknown): a is ToeflAttemptRecord =>
+          Boolean(a && typeof a === 'object' && 'overallBand' in a && 'sectionBands' in a)
+      );
+    }
+    if (Array.isArray(parsed.readingSpeedLogs)) {
+      incomingReadingSpeedLogs = parsed.readingSpeedLogs.filter(
+        (r: unknown): r is ReadingSpeedRecord =>
+          Boolean(r && typeof r === 'object' && 'wpm' in r && 'textTitle' in r)
+      );
     }
     if (Array.isArray(parsed.grammarQuestions)) {
       incomingGrammar = parsed.grammarQuestions;
@@ -1163,6 +1736,15 @@ export function parseAndMergeSyncJson(
     if (parsed.dailyTasks && typeof parsed.dailyTasks === 'object' && parsed.dailyTasks.dateKey) {
       importedDailyTasks = parsed.dailyTasks;
     }
+    if (Array.isArray(parsed.mistakes)) {
+      importedMistakes = parsed.mistakes.filter(
+        (m: unknown): m is MistakeRecord =>
+          Boolean(m && typeof m === 'object' && 'id' in m && 'skill' in m)
+      );
+    }
+    if (parsed.adaptiveState && typeof parsed.adaptiveState === 'object') {
+      importedAdaptiveState = parsed.adaptiveState as AdaptiveState;
+    }
     if (parsed.preferences && typeof parsed.preferences === 'object') {
       importedPreferences = parsed.preferences as SyncPreferences;
     }
@@ -1182,6 +1764,12 @@ export function parseAndMergeSyncJson(
   if (
     !incomingWords.length &&
     !incomingTexts.length &&
+    !incomingListeningItems.length &&
+    !incomingWritingSubmissions.length &&
+    !incomingCefrExamPapers.length &&
+    !incomingCefrExamAttempts.length &&
+    !incomingToeflAttempts.length &&
+    !incomingReadingSpeedLogs.length &&
     !incomingGrammar.length &&
     !incomingChallengeTests.length &&
     !incomingChallengeAttempts.length &&
@@ -1190,15 +1778,19 @@ export function parseAndMergeSyncJson(
     !importedGrammarProgress &&
     !importedTopicStats &&
     !importedDailyTasks &&
+    !importedMistakes?.length &&
+    !importedAdaptiveState &&
     !importedPreferences
   ) {
     throw new Error('JSON içinde goşar ýaly söz, tekst ýa-da grammatika maglumaty tapylmady.');
   }
 
-  // Merge words (case-insensitive deduplication by word, preserving TK/RU/EN examples)
+  // Merge or Mirror words
   const wordMap = new Map<string, VocabWord>();
-  for (const w of currentWords) {
-    wordMap.set(w.word.toLowerCase(), w);
+  if (mode !== 'mirror') {
+    for (const w of currentWords) {
+      wordMap.set(w.word.toLowerCase(), w);
+    }
   }
 
   let addedWords = 0;
@@ -1214,9 +1806,13 @@ export function parseAndMergeSyncJson(
         tk: inc.examples[idx]?.tk || existing.examples[idx]?.tk || ex.tk || '',
         ru: inc.examples[idx]?.ru || existing.examples[idx]?.ru || ex.ru || undefined,
       }));
+      const useIncomingStatus =
+        (inc.updatedAt || 0) >= (existing.updatedAt || 0) ||
+        (inc.status === 'known' && inc.correctCount >= existing.correctCount);
       wordMap.set(key, {
         ...existing,
         level: inc.level || existing.level,
+        category: inc.category || existing.category,
         turkmenTranslation: inc.turkmenTranslation || existing.turkmenTranslation,
         russianTranslation: inc.russianTranslation || existing.russianTranslation,
         englishDefinition: inc.englishDefinition || existing.englishDefinition,
@@ -1225,10 +1821,18 @@ export function parseAndMergeSyncJson(
         phoneticGuide: inc.phoneticGuide || existing.phoneticGuide,
         pronunciationNote: inc.pronunciationNote || existing.pronunciationNote,
         examples: mergedExamples,
+        imageUrl: inc.imageUrl || existing.imageUrl,
         partOfSpeech: inc.partOfSpeech || existing.partOfSpeech,
+        status: useIncomingStatus ? inc.status : existing.status,
+        lastTestedAt: inc.lastTestedAt || existing.lastTestedAt,
+        nextReviewAt: inc.nextReviewAt ?? existing.nextReviewAt,
+        intervalDays: inc.intervalDays ?? existing.intervalDays,
+        easeFactor: inc.easeFactor ?? existing.easeFactor,
+        avgResponseMs: inc.avgResponseMs ?? existing.avgResponseMs,
+        contextUsedCount: Math.max(existing.contextUsedCount || 0, inc.contextUsedCount || 0),
         correctCount: Math.max(existing.correctCount || 0, inc.correctCount || 0),
         wrongCount: Math.max(existing.wrongCount || 0, inc.wrongCount || 0),
-        updatedAt: Date.now(),
+        updatedAt: Math.max(existing.updatedAt || 0, inc.updatedAt || 0, Date.now()),
       });
       updatedWords++;
     } else {
@@ -1237,10 +1841,12 @@ export function parseAndMergeSyncJson(
     }
   }
 
-  // Merge texts (deduplicate by rawText trimmed, combining translations & glossaries)
+  // Merge or mirror texts
   const textMap = new Map<string, AnalyzedText>();
-  for (const t of currentTexts) {
-    textMap.set(t.rawText.trim(), t);
+  if (mode !== 'mirror') {
+    for (const t of currentTexts) {
+      textMap.set(t.rawText.trim(), t);
+    }
   }
   let addedTexts = 0;
   let updatedTexts = 0;
@@ -1256,10 +1862,12 @@ export function parseAndMergeSyncJson(
     }
   }
 
-  // Merge grammar questions (preserving RU/EN fields too)
+  // Merge or mirror grammar questions
   const grammarMap = new Map<string, GrammarQuestion>();
-  for (const g of currentGrammar) {
-    grammarMap.set(g.promptTk.trim(), g);
+  if (mode !== 'mirror') {
+    for (const g of currentGrammar) {
+      grammarMap.set(g.promptTk.trim(), g);
+    }
   }
   let addedGrammar = 0;
   for (const g of incomingGrammar) {
@@ -1279,12 +1887,13 @@ export function parseAndMergeSyncJson(
     }
   }
 
-  // Merge challenge tests (additive, deduplicate by ID AND prompt signature)
-  const challengeIdSet = new Set<string>(currentChallengeTests.map((t) => t.id));
+  // Merge or mirror challenge tests
+  const baseChallengeTests = mode === 'mirror' ? [] : currentChallengeTests;
+  const challengeIdSet = new Set<string>(baseChallengeTests.map((t) => t.id));
   const challengeSigSet = new Set<string>(
-    currentChallengeTests.map((t) => getChallengePromptSignature(t))
+    baseChallengeTests.map((t) => getChallengePromptSignature(t))
   );
-  const nextChallengeTests = [...currentChallengeTests];
+  const nextChallengeTests = [...baseChallengeTests];
   let addedChallengeTests = 0;
   for (const t of incomingChallengeTests) {
     const sig = getChallengePromptSignature(t);
@@ -1299,9 +1908,10 @@ export function parseAndMergeSyncJson(
     }
   }
 
-  // Merge challenge attempts (deduplicate by id)
-  const attemptIdSet = new Set<string>(currentChallengeAttempts.map((a) => a.id));
-  const nextChallengeAttempts = [...currentChallengeAttempts];
+  // Merge or mirror challenge attempts
+  const baseChallengeAttempts = mode === 'mirror' ? [] : currentChallengeAttempts;
+  const attemptIdSet = new Set<string>(baseChallengeAttempts.map((a) => a.id));
+  const nextChallengeAttempts = [...baseChallengeAttempts];
   let addedChallengeAttempts = 0;
   for (const a of incomingChallengeAttempts) {
     if (!attemptIdSet.has(a.id)) {
@@ -1321,16 +1931,30 @@ export function parseAndMergeSyncJson(
     addedChallengeTests,
     addedChallengeAttempts,
     addedHistory: incomingHistory.length,
+    checksumStatus,
     nextWords: Array.from(wordMap.values()).sort((a, b) => b.createdAt - a.createdAt),
     nextTexts: Array.from(textMap.values()).sort((a, b) => b.createdAt - a.createdAt),
     nextGrammar: Array.from(grammarMap.values()),
     nextChallengeTests,
     nextChallengeAttempts,
+    importedListeningItems: incomingListeningItems.length > 0 ? incomingListeningItems : undefined,
+    importedWritingSubmissions:
+      incomingWritingSubmissions.length > 0 ? incomingWritingSubmissions : undefined,
+    importedCefrExamPapers: incomingCefrExamPapers.length > 0 ? incomingCefrExamPapers : undefined,
+    importedCefrExamAttempts:
+      incomingCefrExamAttempts.length > 0 ? incomingCefrExamAttempts : undefined,
+    importedToeflAttempts:
+      incomingToeflAttempts.length > 0 ? incomingToeflAttempts : undefined,
+    importedReadingSpeedLogs:
+      incomingReadingSpeedLogs.length > 0 ? incomingReadingSpeedLogs : undefined,
     importedHistory: incomingHistory.length > 0 ? incomingHistory : undefined,
     importedStudyTime,
     importedGrammarProgress,
     importedTopicStats,
     importedDailyTasks,
+    importedMistakes,
+    importedAdaptiveState,
     importedPreferences,
+    importMode: mode,
   };
 }

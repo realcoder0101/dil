@@ -2,10 +2,15 @@ import { AppLanguage } from '../types';
 
 export interface TranslationsShape {
   nav: {
+    home: string;
     vocabulary: string;
-    reader: string;
     grammar: string;
+    listening: string;
+    speaking: string;
+    reader: string;
+    writing: string;
     games: string;
+    exams: string;
     tasks: string;
     stats: string;
     lightTheme: string;
@@ -47,6 +52,9 @@ export interface TranslationsShape {
     iosStep2: string;
     iosStep3: string;
     close: string;
+    ollamaReady: string;
+    ollamaSetup: string;
+    oneClickOfflineBtn: string;
   };
   vocab: {
     title: string;
@@ -116,6 +124,14 @@ export interface TranslationsShape {
     errOfflineAdd: string;
     syncingTranslations: string;
     translateMissingBtn: string;
+    visualHeading: string;
+    visualHint: string;
+    uploadImageBtn: string;
+    generateImageBtn: string;
+    resetImageBtn: string;
+    fetchMissingImagesBtn: string;
+    fetchingImagesBtn: string;
+    imageFallbackOfflineNote: string;
   };
   reader: {
     title: string;
@@ -178,6 +194,101 @@ export interface TranslationsShape {
     emptyInspector2: string;
     hoverNoTranslation: string;
     sentencesShowing: string;
+    autoLevelLabel: string;
+    noTextsForLevel: string;
+    comprehensionHeading: string;
+    checkQuizBtn: string;
+    resetQuizBtn: string;
+  };
+  listening: {
+    title: string;
+    subtitle: string;
+    playBtn: string;
+    stopBtn: string;
+    prevBtn: string;
+    nextBtn: string;
+    speedLabel: string;
+    showTranscript: string;
+    hideTranscript: string;
+    showTranslation: string;
+    hideTranslation: string;
+    questionsHeading: string;
+    checkAnswersBtn: string;
+    retryBtn: string;
+    generateTitle: string;
+    topicPlaceholder: string;
+    generateBtn: string;
+    generating: string;
+    offlineGenHint: string;
+    scoreLabel: string;
+    monologue: string;
+    dialogue: string;
+    emptyTracks: string;
+  };
+  speaking: {
+    title: string;
+    subtitle: string;
+    modePrompts: string;
+    modeVocab: string;
+    listenRefBtn: string;
+    slowRefBtn: string;
+    startRecBtn: string;
+    stopRecBtn: string;
+    playMyVoiceBtn: string;
+    stopMyVoiceBtn: string;
+    recognizedLabel: string;
+    accuracyLabel: string;
+    pronunciationTipLabel: string;
+    getAiFeedbackBtn: string;
+    analyzingFeedback: string;
+    noMicWarning: string;
+    noSttNote: string;
+    recordingActive: string;
+    clearRecordingBtn: string;
+    wordMatchHeading: string;
+    manualSpokenPlaceholder: string;
+  };
+  writing: {
+    title: string;
+    subtitle: string;
+    modeSentence: string;
+    modeEssay: string;
+    targetWordsLabel: string;
+    wordCountLabel: string;
+    minWordsLabel: string;
+    draftPlaceholder: string;
+    checkWritingBtn: string;
+    checking: string;
+    sampleToggle: string;
+    correctedHeading: string;
+    feedbackHeading: string;
+    scoreLabel: string;
+    historyHeading: string;
+    emptyHistory: string;
+    clearBtn: string;
+  };
+  exams: {
+    title: string;
+    subtitle: string;
+    placementBadge: string;
+    passRuleLabel: string;
+    generateExamBtn: string;
+    generatingExam: string;
+    submitExamBtn: string;
+    retakeExamBtn: string;
+    listenAudioBtn: string;
+    skillLabels: {
+      vocab: string;
+      grammar: string;
+      reading: string;
+      listening: string;
+    };
+    passedBadge: string;
+    retryNeededBadge: string;
+    recommendedLevelLabel: string;
+    historyHeading: string;
+    emptyHistory: string;
+    offlineGenHint: string;
   };
   games: {
     title: string;
@@ -215,6 +326,7 @@ export interface TranslationsShape {
     wordBuilderDesc: string;
     wordBuilderPlaceholder: string;
     wordBuilderNoHintNote: string;
+    recallSentenceLabel: string;
     sentenceTranslateTitle: string;
     sentenceTranslateSub: string;
     sentenceTranslateDesc: string;
@@ -233,6 +345,13 @@ export interface TranslationsShape {
     matchingPairsSub: string;
     matchingPairsDesc: string;
     matchingInstruction: string;
+    repeatUntilMasteredLabel: string;
+    repeatUntilMasteredHint: string;
+    retryPassBadge: string;
+    repeatMissedEnter: string;
+    mastered100Badge: string;
+    firstTryScoreLabel: string;
+    passLabel: string;
     dictationModeWords: string;
     dictationModePassages: string;
     dictationSpeedLabel: string;
@@ -358,6 +477,32 @@ export interface TranslationsShape {
     passedLabel: string;
     retakeLabel: string;
     notTakenLabel: string;
+    skillsOverviewTitle: string;
+    skillsOverviewSub: string;
+    mistakeJournalTitle: string;
+    mistakeJournalSub: string;
+    mistakeFilterAll: string;
+    mistakeEmpty: string;
+    clearAllMistakesBtn: string;
+    yourAnswerLabel: string;
+    expectedAnswerLabel: string;
+    coachTitle: string;
+    coachSub: string;
+    askAiCoachBtn: string;
+    askingAiCoach: string;
+    coachAiBadge: string;
+    coachOfflineBadge: string;
+    coachRecsTitle: string;
+    coachPatternsTitle: string;
+    skillVocab: string;
+    skillGrammar: string;
+    skillListening: string;
+    skillSpeaking: string;
+    skillReading: string;
+    skillWriting: string;
+    skillGames: string;
+    skillExams: string;
+    skillTasks: string;
   };
   sync: {
     title: string;
@@ -408,6 +553,30 @@ export interface TranslationsShape {
     method2Step1: string;
     method2Step2: string;
     method2Step3: string;
+    oneClickHeroTitle: string;
+    oneClickHeroSub: string;
+    oneClickDownloadBtn: string;
+    oneClickPreparing: string;
+    oneClickImagesProgress: string;
+    includeImagesToggle: string;
+    importModeLabel: string;
+    importModeMerge: string;
+    importModeMirror: string;
+    importModeMergeHint: string;
+    importModeMirrorHint: string;
+    ollamaCardTitle: string;
+    ollamaCardSub: string;
+    ollamaEnableLabel: string;
+    ollamaUrlLabel: string;
+    ollamaModelLabel: string;
+    ollamaTestBtn: string;
+    ollamaTesting: string;
+    ollamaProviderLabel: string;
+    ollamaModeAuto: string;
+    ollamaModeOllama: string;
+    ollamaModeGemini: string;
+    ollamaCorsNote: string;
+    missingImagesCountLabel: string;
   };
   grammar: {
     title: string;
@@ -439,10 +608,15 @@ export interface TranslationsShape {
 
 const TK: TranslationsShape = {
   nav: {
+    home: 'Baş sahypa',
     vocabulary: 'Sözlerim',
-    reader: 'Okadyjy',
     grammar: 'Grammatika',
+    listening: 'Diňlemek',
+    speaking: 'Geplemek',
+    reader: 'Okamak',
+    writing: 'Ýazmak',
     games: 'Oýunlar',
+    exams: 'Synaglar',
     tasks: 'Ýumuşlar',
     stats: 'Statistika',
     lightTheme: 'Ak tema',
@@ -484,6 +658,9 @@ const TK: TranslationsShape = {
     iosStep2: '2. Aşak süýşürip «Add to Home Screen» («Öý ekranyna goş») saýlaň.',
     iosStep3: '3. Sag ýokardan «Add» basyň — öý ekranyňyzda offline programma taýýar bolar.',
     close: 'Ýap',
+    ollamaReady: 'Offline AI',
+    ollamaSetup: 'Gemma (Offline AI)',
+    oneClickOfflineBtn: '1-Basma Offline (.json)',
   },
   vocab: {
     title: 'Bilmeýän sözlerim we Sözlük',
@@ -555,6 +732,14 @@ const TK: TranslationsShape = {
       'Offline rejimdesiz. Online kompýuterden JSON göçürip "JSON Sinhron" bölümine goýuň ýa-da aşakda el bilen goşuň.',
     syncingTranslations: 'Rusça/Iňlisçe terjimeler ýüklenýär...',
     translateMissingBtn: 'Ýetmeýän terjimeleri doldur (RU/EN)',
+    visualHeading: 'Sözüň suraty / Wizual görkeziji',
+    visualHint: 'Offline wektor surat ýa-da öz suratyňyzy ýükläň',
+    uploadImageBtn: 'Surat ýükle',
+    generateImageBtn: 'AI Surat döret',
+    resetImageBtn: 'Başlangyç surat',
+    fetchMissingImagesBtn: 'Suratsyz sözlere surat tap',
+    fetchingImagesBtn: 'Suratlar ýüklenýär...',
+    imageFallbackOfflineNote: 'Real surat üçin internet ýa-da Ollama gerek; ýerli kart döredildi.',
   },
   reader: {
     title: 'PDF Kitap / Tekst Okadyjy we Terjimeçi',
@@ -620,6 +805,101 @@ const TK: TranslationsShape = {
       'Kursory sözüň üstüne elteniňizde terjimesi we aýdylyşy peýda bolar, basanyňyzda bolsa şu ýerden bilmeýän sözleriňize goşup bilersiňiz.',
     hoverNoTranslation: 'Terjimesi tapylmady — basyp goşuň',
     sentencesShowing: 'görkezilýär',
+    autoLevelLabel: 'Dereje: Awtomat (AI)',
+    noTextsForLevel: 'Bu CEFR derejesinde heniz tekst ýok — täzesini goşuň.',
+    comprehensionHeading: 'Tekst boýunça düşünmek soraglary',
+    checkQuizBtn: 'Jogaplary barla',
+    resetQuizBtn: 'Täzeden çöz',
+  },
+  listening: {
+    title: 'Diňlemek we Düşünmek (Listening)',
+    subtitle: 'A1–C2 derejeleri boýunça audio dialoglar we tekstler: tizligi sazlap diňläň we soraglara jogap beriň.',
+    playBtn: 'Diňle',
+    stopBtn: 'Duruz',
+    prevBtn: 'Öňki',
+    nextBtn: 'Indiki',
+    speedLabel: 'Tizlik',
+    showTranscript: 'Teksti görkez',
+    hideTranscript: 'Teksti gizle',
+    showTranslation: 'Terjimäni görkez',
+    hideTranslation: 'Terjimäni gizle',
+    questionsHeading: 'Diňläp düşünmek soraglary',
+    checkAnswersBtn: 'Barla',
+    retryBtn: 'Täzeden çöz',
+    generateTitle: 'Online Täze Audio Tekst Döret',
+    topicPlaceholder: 'Tema ýazyň (mysal: At the airport, Climate change)...',
+    generateBtn: 'Audio tekst döret',
+    generating: 'Taýýarlanýar...',
+    offlineGenHint: 'Offline rejimde öňki audio tekstler doly işleýär; täze döretmek üçin internet gerek.',
+    scoreLabel: 'Netije',
+    monologue: 'Monolog',
+    dialogue: 'Dialog',
+    emptyTracks: 'Bu derejede audio tekst tapylmady.',
+  },
+  speaking: {
+    title: 'Geplemek we Aýdylyş (Speaking)',
+    subtitle: 'Öz sesiňizi ýazgy ediň, gaýtadan diňläň we sözleriň dogry aýdylyşyny deňeşdiriň.',
+    modePrompts: 'Taýýar sözlemler (A1–C2)',
+    modeVocab: 'Öz sözlerimden',
+    listenRefBtn: 'Nusgany diňle',
+    slowRefBtn: '0.7× Haýal',
+    startRecBtn: 'Ses ýazyp başla',
+    stopRecBtn: 'Ýazgyny duruz',
+    playMyVoiceBtn: 'Öz sesimi diňle',
+    stopMyVoiceBtn: 'Sesi duruz',
+    recognizedLabel: 'Tananylan sözler (Speech-to-Text)',
+    accuracyLabel: 'Aýdylyş takyklygy',
+    pronunciationTipLabel: 'Aýdylyş maslahaty',
+    getAiFeedbackBtn: 'AI Aýdylyş Bahasy Al',
+    analyzingFeedback: 'Barlanýar...',
+    noMicWarning: 'Mikrofona rugsat berilmedi ýa-da brauzer goldamaýar.',
+    noSttNote: 'Brauzeriňiz awtomat söz tanamagy goldamasa, ses ýazgyny diňläp ýa-da aşakda aýdan sözüňizi ýazyp barlap bilersiňiz.',
+    recordingActive: 'Ses ýazylýar... Mikrofona aýdyň',
+    clearRecordingBtn: 'Arassala',
+    wordMatchHeading: 'Sözme-söz gabat geliş',
+    manualSpokenPlaceholder: 'Aýdan sözlemiňizi şu ýere ýazyp hem barlap bilersiňiz...',
+  },
+  writing: {
+    title: 'Sözlem we Tekst Ýazmak (Writing)',
+    subtitle: 'A1–C2 derejeleri boýunça sözlemler we akademiki esseler ýazyň, grammatika hem baha alyň.',
+    modeSentence: 'Sözlem düzmek',
+    modeEssay: 'Tekst / Esse ýazmak',
+    targetWordsLabel: 'Ulanmaly sözler',
+    wordCountLabel: 'Söz sany',
+    minWordsLabel: 'Iň az',
+    draftPlaceholder: 'Iňlis dilinde ýazgyňyzy şu ýere ýazyň...',
+    checkWritingBtn: 'Barla we Baha ber',
+    checking: 'Barlanýar...',
+    sampleToggle: 'Nusga jogaby görkez / gizle',
+    correctedHeading: 'Düzedilen görnüş',
+    feedbackHeading: 'Grammatika we Stil maslahaty',
+    scoreLabel: 'Ýazuw bahasy',
+    historyHeading: 'Öňki ýazan işlerim',
+    emptyHistory: 'Heniz ýazuw işi tabşyrylmady.',
+    clearBtn: 'Arassala',
+  },
+  exams: {
+    title: 'CEFR Dereje Synaglary (A1–C2)',
+    subtitle: 'Söz baýlygy, Grammatika, Okamak we Diňlemek başarnyklaryny öz içine alýan resmi CEFR synaglary.',
+    placementBadge: 'Dereje Anyklaýjy',
+    passRuleLabel: 'Geçiş çägi',
+    generateExamBtn: 'Online Täze CEFR Synag Döret',
+    generatingExam: 'Synag döredilýär...',
+    submitExamBtn: 'Synagy tamamla we Netijäni gör',
+    retakeExamBtn: 'Synagy täzeden tabşyr',
+    listenAudioBtn: 'Audio soragy diňle',
+    skillLabels: {
+      vocab: 'Söz baýlygy',
+      grammar: 'Grammatika',
+      reading: 'Okamak',
+      listening: 'Diňlemek',
+    },
+    passedBadge: 'Geçdi',
+    retryNeededBadge: 'Täzeden geçmeli',
+    recommendedLevelLabel: 'Kesgitlenen CEFR derejäňiz',
+    historyHeading: 'Tabşyrylan CEFR synag netijeleri',
+    emptyHistory: 'Heniz CEFR dereje synagy tabşyrylmady.',
+    offlineGenHint: 'Offline rejimde taýýar CEFR synaglaryny tabşyryp bilersiňiz; täzesini döretmek üçin internet gerek.',
   },
   games: {
     title: 'Öwreniş Oýunlary we Diktant',
@@ -653,12 +933,13 @@ const TK: TranslationsShape = {
     nextQuestionEnter: 'Indiki sorag → (Enter)',
     seeResultsEnter: 'Netijeleri gör (Enter)',
     listenBtn: 'Diňle',
-    wordBuilderTitle: 'Söz Ýazmak (Kömeksiz)',
-    wordBuilderSub: 'Arassa ýatkeşlik we dogry ýazuw',
+    wordBuilderTitle: 'Sözlemden Söz Tapmak',
+    wordBuilderSub: 'Sözlem içindäki boşluk we terjime',
     wordBuilderDesc:
-      'Berlen many boýunça iňlis sözüni hiç hili harp kömegi bolmazdan doly öziňiz ýazyp barlaň.',
-    wordBuilderPlaceholder: 'Iňlis sözüni ýatdan ýazyň (Enter = Barla)...',
-    wordBuilderNoHintNote: 'Harp kömegi ýok — diňe öz ýatkeşligiňiz boýunça ýazyň',
+      'Iňlis sözlemindäki boş ýere aşakda berlen sözlem terjimesine görä dogry gelmeli sözi ýatdan ýazyň.',
+    wordBuilderPlaceholder: 'Sözlemiň boşlugyna gelmeli sözi ýazyň (Enter = Barla)...',
+    wordBuilderNoHintNote: 'Aşakdaky sözlem terjimesine seredip, boşlukdaky iňlis sözüni ýazyň',
+    recallSentenceLabel: 'Sözlemiň terjimesi:',
     sentenceTranslateTitle: 'Sözlem Terjimesi',
     sentenceTranslateSub: 'Iňlisçä doly terjime',
     sentenceTranslateDesc:
@@ -682,6 +963,14 @@ const TK: TranslationsShape = {
     matchingPairsDesc:
       'Tötänleýin saýlanan sözleri we terjimeleri çalt jübütläp ýatkeşligiňizi berkidiň.',
     matchingInstruction: 'Çepden iňlis sözüni saýlaň, soňra sagdan onuň dogry terjimesine basyň.',
+    repeatUntilMasteredLabel: '100% bilýänçäm ýalňyşlary gaýtala',
+    repeatUntilMasteredHint:
+      'Saýlanan sözleriň hemmesini 100% dogry bilýänçäňiz, ýalňyşanlaryňyz täzeden soralýar',
+    retryPassBadge: 'Gaýtalama tapgyr',
+    repeatMissedEnter: 'Ýalňyşlary gaýtala → (Enter)',
+    mastered100Badge: '100% özleşdirildi',
+    firstTryScoreLabel: 'Ilkinji synag netijesi',
+    passLabel: 'Tapgyr',
     dictationModeWords: 'Söz diktanty',
     dictationModePassages: 'Sözlem / Tekst diktanty',
     dictationSpeedLabel: 'Ses tizligi:',
@@ -813,6 +1102,32 @@ const TK: TranslationsShape = {
     passedLabel: 'Geçdi',
     retakeLabel: 'Täzeden geçmeli',
     notTakenLabel: 'Tabşyrylmady',
+    skillsOverviewTitle: 'Ähli 8 başarnyk we Gündelik Ýumuşlar statistikasy',
+    skillsOverviewSub: 'Sözler, Grammatika, Diňlemek, Geplemek, Okamak, Ýazmak, Oýunlar, Synaglar we Ýumuşlar boýunça umumy ýagdaý',
+    mistakeJournalTitle: 'Ýalňyşlyklar Žurnaly we Derňewi',
+    mistakeJournalSub: 'Ähli bölümlerde goýberen anyk ýalňyşlyklaryňyz şu ýerde toplanýar',
+    mistakeFilterAll: 'Ähli bölümler',
+    mistakeEmpty: 'Häzirlikçe ýalňyşlyk ýazgysy ýok — täze maşk ýa-da synag tabşyryň.',
+    clearAllMistakesBtn: 'Žurnaly arassala',
+    yourAnswerLabel: 'Siziň jogabyňyz',
+    expectedAnswerLabel: 'Dogry jogap',
+    coachTitle: 'Şahsy Okuw Maslahatçysy (Ýalňyşlar esasynda)',
+    coachSub: 'Offline derňew ýa-da Gemini / Ollama Gemma bilen şahsy ösüş meýilnamasy',
+    askAiCoachBtn: 'AI Maslahat Al (Gemini / Gemma)',
+    askingAiCoach: 'Maslahat taýýarlanýar...',
+    coachAiBadge: 'AI Maslahaty',
+    coachOfflineBadge: 'Offline Derňew',
+    coachRecsTitle: 'Indiki ädimler we maslahatlar',
+    coachPatternsTitle: 'Iň köp gaýtalanýan ýalňyşlyklar',
+    skillVocab: 'Sözlük',
+    skillGrammar: 'Grammatika',
+    skillListening: 'Diňlemek',
+    skillSpeaking: 'Geplemek',
+    skillReading: 'Okamak',
+    skillWriting: 'Ýazmak',
+    skillGames: 'Oýunlar we Diktant',
+    skillExams: 'CEFR Synaglar',
+    skillTasks: 'Gündelik Ýumuşlar',
   },
   sync: {
     title: 'Online ↔ Offline JSON Sinhronizasiýa',
@@ -864,6 +1179,30 @@ const TK: TranslationsShape = {
     method2Step1: 'Online kompýuterde taslamany ýükläp alyň we terminalda npm install hem-de npm run build ediň.',
     method2Step2: 'Taýýar bolan taslama bukjasyny (dist/ + node_modules/) USB fleşka bilen offline kompýutere geçiriň (Node.js gurnalan bolmaly).',
     method2Step3: 'Offline kompýuterde npm start işledip, brauzerde http://localhost:3000 açyň we gurnaň.',
+    oneClickHeroTitle: '1-Düwmede Doly Offline Toplamy Ýükle (.json)',
+    oneClickHeroSub: 'Online kompýuterde ýetmeýän 3 dilli terjimeleri (TK/RU/EN), söz suratlaryny, ähli sözleri, tekstleri, synaglary, statistikany we ýalňyşlyklary bir faýlda taýýarlaýar.',
+    oneClickDownloadBtn: 'Ählisini Offline üçin Ýükle (.json)',
+    oneClickPreparing: 'Terjimeler we suratlar taýýarlanýar...',
+    oneClickImagesProgress: 'Suratlar ýüklenýär...',
+    includeImagesToggle: 'Suratsyz sözlere awtomat surat tapyp goş',
+    importModeLabel: 'Import tertibi:',
+    importModeMerge: 'Üstüne goş (Birleşdir)',
+    importModeMirror: 'Doly deňleşdir (Online ýaly 1:1)',
+    importModeMergeHint: 'Öňki maglumatlary saklap, täzelerini üstüne goşýar.',
+    importModeMirrorHint: 'Offline kompýuterdäki maglumatlary online faýl bilen 100% meňzeş (dil, surat, status, statistika) edýär.',
+    ollamaCardTitle: 'Offline AI Modeli (Ollama / Gemma)',
+    ollamaCardSub: 'Kompýuteriňizdäki Ollama (mysal: gemma3:4b) bilen internetsiz hem ähli AI aýratynlyklaryny işlediň.',
+    ollamaEnableLabel: 'Ollama Offline AI-ny aç',
+    ollamaUrlLabel: 'Ollama Salgysy (URL)',
+    ollamaModelLabel: 'Model ady (mysal: gemma3:4b, gemma2:9b)',
+    ollamaTestBtn: 'Barla we Modelleri Al',
+    ollamaTesting: 'Barlanýar...',
+    ollamaProviderLabel: 'AI Saýlawy:',
+    ollamaModeAuto: 'Awtomat (Online: Gemini · Offline: Ollama)',
+    ollamaModeOllama: 'Diňe Ollama (Gemma)',
+    ollamaModeGemini: 'Diňe Gemini (Online)',
+    ollamaCorsNote: 'Bellik: Brauzerden göni Ollama baglanmak üçin OLLAMA_ORIGINS=* goýup Ollama işledip bilersiňiz.',
+    missingImagesCountLabel: 'Suratsyz söz sany:',
   },
   grammar: {
     title: 'Grammatika we Dereje Anyklaýjy',
@@ -895,10 +1234,15 @@ const TK: TranslationsShape = {
 
 const RU: TranslationsShape = {
   nav: {
+    home: 'Главная',
     vocabulary: 'Словарь',
-    reader: 'Чтение',
     grammar: 'Грамматика',
+    listening: 'Аудирование',
+    speaking: 'Говорение',
+    reader: 'Чтение',
+    writing: 'Письмо',
     games: 'Игры',
+    exams: 'Экзамены',
     tasks: 'Задания',
     stats: 'Статистика',
     lightTheme: 'Светлая тема',
@@ -940,6 +1284,9 @@ const RU: TranslationsShape = {
     iosStep2: '2. Прокрутите вниз и выберите «На экран Домой» (Add to Home Screen).',
     iosStep3: '3. Нажмите «Добавить» — приложение появится на главном экране.',
     close: 'Закрыть',
+    ollamaReady: 'Офлайн ИИ',
+    ollamaSetup: 'Gemma (Офлайн ИИ)',
+    oneClickOfflineBtn: 'Офлайн-пакет (.json)',
   },
   vocab: {
     title: 'Незнакомые слова и Словарь',
@@ -1011,6 +1358,14 @@ const RU: TranslationsShape = {
       'Вы в офлайн-режиме. Вставьте JSON с онлайн-компьютера в разделе «JSON Синхрон» или добавьте вручную ниже.',
     syncingTranslations: 'Загрузка русских/английских переводов...',
     translateMissingBtn: 'Доперевести недостающие слова (RU/EN)',
+    visualHeading: 'Иллюстрация слова / Картинка',
+    visualHint: 'Офлайн-иллюстрация или загрузка своего фото',
+    uploadImageBtn: 'Загрузить фото',
+    generateImageBtn: 'Создать AI-картинку',
+    resetImageBtn: 'Сбросить',
+    fetchMissingImagesBtn: 'Найти фото для слов без картинок',
+    fetchingImagesBtn: 'Загрузка картинок...',
+    imageFallbackOfflineNote: 'Для реального фото нужен интернет или Ollama; создана локальная карточка.',
   },
   reader: {
     title: 'PDF Книга / Читалка Текстов и Переводчик',
@@ -1076,6 +1431,101 @@ const RU: TranslationsShape = {
       'При наведении появится перевод и произношение, а при клике вы сможете добавить слово в свой список изучения.',
     hoverNoTranslation: 'Перевод не найден — нажмите чтобы добавить',
     sentencesShowing: 'показано',
+    autoLevelLabel: 'Уровень: Авто (AI)',
+    noTextsForLevel: 'Для этого уровня CEFR пока нет текстов — добавьте новый.',
+    comprehensionHeading: 'Вопросы на понимание текста',
+    checkQuizBtn: 'Проверить ответы',
+    resetQuizBtn: 'Пройти снова',
+  },
+  listening: {
+    title: 'Аудирование (Listening)',
+    subtitle: 'Аудиодиалоги и монологи по уровням A1–C2: регулируйте скорость речи и отвечайте на вопросы.',
+    playBtn: 'Слушать',
+    stopBtn: 'Стоп',
+    prevBtn: 'Назад',
+    nextBtn: 'Вперёд',
+    speedLabel: 'Скорость',
+    showTranscript: 'Показать текст',
+    hideTranscript: 'Скрыть текст',
+    showTranslation: 'Показать перевод',
+    hideTranslation: 'Скрыть перевод',
+    questionsHeading: 'Вопросы на понимание на слух',
+    checkAnswersBtn: 'Проверить',
+    retryBtn: 'Пройти снова',
+    generateTitle: 'Создать новый аудиотекст (Онлайн)',
+    topicPlaceholder: 'Введите тему (напр.: At the airport, Climate change)...',
+    generateBtn: 'Создать аудиотекст',
+    generating: 'Генерация...',
+    offlineGenHint: 'Готовые треки доступны офлайн; для генерации новых нужен интернет.',
+    scoreLabel: 'Результат',
+    monologue: 'Монолог',
+    dialogue: 'Диалог',
+    emptyTracks: 'Аудиотексты для этого уровня не найдены.',
+  },
+  speaking: {
+    title: 'Говорение и Произношение (Speaking)',
+    subtitle: 'Записывайте свой голос, прослушивайте запись и сравнивайте произношение слово за словом.',
+    modePrompts: 'Фразы по уровням (A1–C2)',
+    modeVocab: 'Из моего словаря',
+    listenRefBtn: 'Слушать образец',
+    slowRefBtn: '0.7× Медленно',
+    startRecBtn: 'Начать запись',
+    stopRecBtn: 'Остановить',
+    playMyVoiceBtn: 'Слушать мою запись',
+    stopMyVoiceBtn: 'Стоп запись',
+    recognizedLabel: 'Распознанная речь (Speech-to-Text)',
+    accuracyLabel: 'Точность произношения',
+    pronunciationTipLabel: 'Совет по произношению',
+    getAiFeedbackBtn: 'AI Оценка произношения',
+    analyzingFeedback: 'Анализ...',
+    noMicWarning: 'Нет доступа к микрофону или браузер не поддерживает запись.',
+    noSttNote: 'Если браузер не поддерживает авто-распознавание речи, прослушайте запись или введите сказанное ниже.',
+    recordingActive: 'Идёт запись... Говорите в микрофон',
+    clearRecordingBtn: 'Очистить',
+    wordMatchHeading: 'Совпадение по словам',
+    manualSpokenPlaceholder: 'Также можете ввести произнесённую фразу вручную для проверки...',
+  },
+  writing: {
+    title: 'Письмо: Предложения и Эссе (Writing)',
+    subtitle: 'Практикуйте составление предложений и эссе (A1–C2) с проверкой грамматики и оценкой.',
+    modeSentence: 'Составление предложений',
+    modeEssay: 'Написание текста / Эссе',
+    targetWordsLabel: 'Ключевые слова',
+    wordCountLabel: 'Слов',
+    minWordsLabel: 'Минимум',
+    draftPlaceholder: 'Напишите ваш текст на английском здесь...',
+    checkWritingBtn: 'Проверить и Оценить',
+    checking: 'Проверка...',
+    sampleToggle: 'Показать / скрыть пример ответа',
+    correctedHeading: 'Исправленный вариант',
+    feedbackHeading: 'Комментарий по грамматике и стилю',
+    scoreLabel: 'Оценка письма',
+    historyHeading: 'История письменных работ',
+    emptyHistory: 'Вы пока не отправляли письменные работы.',
+    clearBtn: 'Очистить',
+  },
+  exams: {
+    title: 'Экзамены уровня CEFR (A1–C2)',
+    subtitle: 'Комплексные экзамены по лексике, грамматике, чтению и аудированию для подтверждения уровня.',
+    placementBadge: 'Определение уровня',
+    passRuleLabel: 'Порог сдачи',
+    generateExamBtn: 'Создать новый CEFR экзамен (Онлайн)',
+    generatingExam: 'Создание экзамена...',
+    submitExamBtn: 'Завершить экзамен и Узнать результат',
+    retakeExamBtn: 'Пересдать экзамен',
+    listenAudioBtn: 'Слушать аудиовопрос',
+    skillLabels: {
+      vocab: 'Лексика',
+      grammar: 'Грамматика',
+      reading: 'Чтение',
+      listening: 'Аудирование',
+    },
+    passedBadge: 'Сдан',
+    retryNeededBadge: 'Нужна пересдача',
+    recommendedLevelLabel: 'Рекомендуемый уровень CEFR',
+    historyHeading: 'Результаты экзаменов CEFR',
+    emptyHistory: 'Экзамены CEFR ещё не сдавались.',
+    offlineGenHint: 'Офлайн доступны все базовые экзамены; для генерации нового нужен интернет.',
   },
   games: {
     title: 'Обучающие Игры и Диктант',
@@ -1109,12 +1559,13 @@ const RU: TranslationsShape = {
     nextQuestionEnter: 'Следующий вопрос → (Enter)',
     seeResultsEnter: 'Посмотреть результаты (Enter)',
     listenBtn: 'Слушать',
-    wordBuilderTitle: 'Сборка Слова (Без подсказок)',
-    wordBuilderSub: 'Чистая память и правописание',
+    wordBuilderTitle: 'Слово в Предложении',
+    wordBuilderSub: 'Пропуск в контексте и перевод',
     wordBuilderDesc:
-      'По заданному значению напишите английское слово полностью по памяти без подсказок букв.',
-    wordBuilderPlaceholder: 'Напишите английское слово по памяти (Enter = Проверить)...',
-    wordBuilderNoHintNote: 'Без буквенных подсказок — напишите слово самостоятельно',
+      'Посмотрите на перевод предложения ниже и впишите по памяти пропущенное английское слово в предложение.',
+    wordBuilderPlaceholder: 'Впишите пропущенное английское слово (Enter = Проверить)...',
+    wordBuilderNoHintNote: 'Без подсказок букв — подберите пропущенное слово по переводу предложения',
+    recallSentenceLabel: 'Перевод предложения:',
     sentenceTranslateTitle: 'Перевод Предложений',
     sentenceTranslateSub: 'Перевод на английский',
     sentenceTranslateDesc:
@@ -1138,6 +1589,14 @@ const RU: TranslationsShape = {
     matchingPairsDesc:
       'Быстро соедините английские слова с их правильными переводами для тренировки внимания.',
     matchingInstruction: 'Выберите английское слово слева, затем нажмите его правильный перевод справа.',
+    repeatUntilMasteredLabel: 'Повторять ошибки до 100%',
+    repeatUntilMasteredHint:
+      'Ошибочные слова будут повторяться по кругу, пока вы не ответите правильно на 100%',
+    retryPassBadge: 'Повторный раунд',
+    repeatMissedEnter: 'Повторить ошибки → (Enter)',
+    mastered100Badge: '100% освоено',
+    firstTryScoreLabel: 'С первой попытки',
+    passLabel: 'Раунд',
     dictationModeWords: 'Диктант по словам',
     dictationModePassages: 'Диктант по предложениям / текстам',
     dictationSpeedLabel: 'Скорость речи:',
@@ -1269,6 +1728,32 @@ const RU: TranslationsShape = {
     passedLabel: 'Сдан',
     retakeLabel: 'Пересдать',
     notTakenLabel: 'Не сдан',
+    skillsOverviewTitle: 'Статистика по всем 8 навыкам и Заданиям',
+    skillsOverviewSub: 'Общий прогресс по Словарю, Грамматике, Аудированию, Говорению, Чтению, Письму, Играм и Экзаменам',
+    mistakeJournalTitle: 'Журнал ошибок и Разбор',
+    mistakeJournalSub: 'Все допущенные ошибки по каждому разделу автоматически собираются здесь',
+    mistakeFilterAll: 'Все разделы',
+    mistakeEmpty: 'Ошибок пока не зафиксировано — пройдите практику или тест.',
+    clearAllMistakesBtn: 'Очистить журнал',
+    yourAnswerLabel: 'Ваш ответ',
+    expectedAnswerLabel: 'Правильно',
+    coachTitle: 'Персональный учебный советник (по ошибкам)',
+    coachSub: 'Мгновенный офлайн-анализ или глубокий совет от Gemini / Ollama Gemma',
+    askAiCoachBtn: 'Совет от ИИ (Gemini / Gemma)',
+    askingAiCoach: 'Анализ ошибок...',
+    coachAiBadge: 'Совет ИИ',
+    coachOfflineBadge: 'Офлайн-анализ',
+    coachRecsTitle: 'Персональные рекомендации',
+    coachPatternsTitle: 'Повторяющиеся ошибки',
+    skillVocab: 'Словарь',
+    skillGrammar: 'Грамматика',
+    skillListening: 'Аудирование',
+    skillSpeaking: 'Говорение',
+    skillReading: 'Чтение',
+    skillWriting: 'Письмо',
+    skillGames: 'Игры и Диктант',
+    skillExams: 'CEFR Экзамены',
+    skillTasks: 'Задания дня',
   },
   sync: {
     title: 'Онлайн ↔ Офлайн JSON Синхронизация',
@@ -1320,6 +1805,30 @@ const RU: TranslationsShape = {
     method2Step1: 'На онлайн-компьютере выполните npm install и npm run build.',
     method2Step2: 'Перенесите папку проекта (dist/ + node_modules/) на офлайн-компьютер через флешку (нужен Node.js).',
     method2Step3: 'Запустите npm start, откройте http://localhost:3000 и установите как приложение.',
+    oneClickHeroTitle: 'Скачать весь Офлайн-пакет в 1 клик (.json)',
+    oneClickHeroSub: 'Автоматически допереведёт (TK/RU/EN), загрузит недостающие картинки слов и соберёт весь прогресс, тесты и ошибки в один файл.',
+    oneClickDownloadBtn: 'Скачать всё для Офлайна (.json)',
+    oneClickPreparing: 'Подготовка переводов и картинок...',
+    oneClickImagesProgress: 'Загрузка картинок...',
+    includeImagesToggle: 'Автоматически загрузить картинки для слов',
+    importModeLabel: 'Режим импорта:',
+    importModeMerge: 'Объединить (Добавить)',
+    importModeMirror: 'Точная копия (1:1 как на онлайн-ПК)',
+    importModeMergeHint: 'Сохраняет текущие данные и добавляет новые без дубликатов.',
+    importModeMirrorHint: 'Полностью синхронизирует офлайн-ПК с файлом (язык, картинки, статусы слов, вся статистика).',
+    ollamaCardTitle: 'Офлайн ИИ-модель (Ollama / Gemma)',
+    ollamaCardSub: 'Подключите локальную модель Ollama (напр. gemma3:4b), чтобы все функции ИИ работали без интернета.',
+    ollamaEnableLabel: 'Включить Ollama Офлайн ИИ',
+    ollamaUrlLabel: 'Адрес Ollama (URL)',
+    ollamaModelLabel: 'Модель (напр. gemma3:4b, gemma2:9b)',
+    ollamaTestBtn: 'Проверить и загрузить модели',
+    ollamaTesting: 'Проверка...',
+    ollamaProviderLabel: 'Выбор ИИ:',
+    ollamaModeAuto: 'Авто (Онлайн: Gemini · Офлайн: Ollama)',
+    ollamaModeOllama: 'Только Ollama (Gemma)',
+    ollamaModeGemini: 'Только Gemini (Онлайн)',
+    ollamaCorsNote: 'Совет: для прямого подключения из браузера запускайте Ollama с OLLAMA_ORIGINS=*.',
+    missingImagesCountLabel: 'Слов без картинок:',
   },
   grammar: {
     title: 'Грамматика и Определение Уровня',
@@ -1351,10 +1860,15 @@ const RU: TranslationsShape = {
 
 const EN: TranslationsShape = {
   nav: {
+    home: 'Home',
     vocabulary: 'Vocabulary',
-    reader: 'Reader',
     grammar: 'Grammar',
+    listening: 'Listening',
+    speaking: 'Speaking',
+    reader: 'Reading',
+    writing: 'Writing',
     games: 'Games',
+    exams: 'Exams',
     tasks: 'Daily Tasks',
     stats: 'Statistics',
     lightTheme: 'Light',
@@ -1396,6 +1910,9 @@ const EN: TranslationsShape = {
     iosStep2: '2. Scroll down and tap "Add to Home Screen".',
     iosStep3: '3. Tap "Add" — Dilçi will open full-screen offline anytime.',
     close: 'Close',
+    ollamaReady: 'Offline AI',
+    ollamaSetup: 'Gemma (Offline AI)',
+    oneClickOfflineBtn: '1-Click Offline (.json)',
   },
   vocab: {
     title: 'My Unknown Words & Dictionary',
@@ -1467,6 +1984,14 @@ const EN: TranslationsShape = {
       'You are offline. Paste JSON from an online device in JSON Sync, or add manually below.',
     syncingTranslations: 'Translating words to Russian/English...',
     translateMissingBtn: 'Auto-translate missing RU/EN meanings',
+    visualHeading: 'Word Visual & Illustration',
+    visualHint: 'Offline vector card or upload your own photo',
+    uploadImageBtn: 'Upload photo',
+    generateImageBtn: 'Generate AI visual',
+    resetImageBtn: 'Reset',
+    fetchMissingImagesBtn: 'Fetch photos for missing words',
+    fetchingImagesBtn: 'Fetching photos...',
+    imageFallbackOfflineNote: 'Real photos need internet or Ollama; created local visual card.',
   },
   reader: {
     title: 'PDF Book / Text Reader & Translator',
@@ -1532,6 +2057,101 @@ const EN: TranslationsShape = {
       'Hovering shows its translation and pronunciation; clicking lets you add it directly to your study list.',
     hoverNoTranslation: 'No translation cached — click to add',
     sentencesShowing: 'showing',
+    autoLevelLabel: 'Level: Auto (AI)',
+    noTextsForLevel: 'No passages at this CEFR level yet — add one above.',
+    comprehensionHeading: 'Reading Comprehension Check',
+    checkQuizBtn: 'Check Answers',
+    resetQuizBtn: 'Try Again',
+  },
+  listening: {
+    title: 'Listening Comprehension',
+    subtitle: 'Graded A1–C2 monologues & dialogues with speed controls, transcripts, and comprehension checks.',
+    playBtn: 'Play',
+    stopBtn: 'Stop',
+    prevBtn: 'Previous',
+    nextBtn: 'Next',
+    speedLabel: 'Speed',
+    showTranscript: 'Show transcript',
+    hideTranscript: 'Hide transcript',
+    showTranslation: 'Show translation',
+    hideTranslation: 'Hide translation',
+    questionsHeading: 'Listening Comprehension Questions',
+    checkAnswersBtn: 'Check Answers',
+    retryBtn: 'Retry',
+    generateTitle: 'Generate New Audio Passage (Online)',
+    topicPlaceholder: 'Enter a topic (e.g. At the airport, Climate change)...',
+    generateBtn: 'Generate Track',
+    generating: 'Generating...',
+    offlineGenHint: 'Built-in tracks work 100% offline; connect online to generate custom tracks.',
+    scoreLabel: 'Score',
+    monologue: 'Monologue',
+    dialogue: 'Dialogue',
+    emptyTracks: 'No listening tracks found for this level.',
+  },
+  speaking: {
+    title: 'Speaking & Pronunciation Lab',
+    subtitle: 'Record your voice, play it back, and compare your pronunciation word by word.',
+    modePrompts: 'Graded Phrases (A1–C2)',
+    modeVocab: 'My Vocabulary Words',
+    listenRefBtn: 'Listen Model',
+    slowRefBtn: '0.7× Slow',
+    startRecBtn: 'Start Recording',
+    stopRecBtn: 'Stop Recording',
+    playMyVoiceBtn: 'Play My Voice',
+    stopMyVoiceBtn: 'Stop Playback',
+    recognizedLabel: 'Recognized Speech (Speech-to-Text)',
+    accuracyLabel: 'Pronunciation Accuracy',
+    pronunciationTipLabel: 'Pronunciation tip',
+    getAiFeedbackBtn: 'Get AI Coaching',
+    analyzingFeedback: 'Analyzing...',
+    noMicWarning: 'Microphone access was denied or is unsupported in this browser.',
+    noSttNote: 'If speech recognition is unavailable offline, listen to your recording or type what you said below.',
+    recordingActive: 'Recording... Speak clearly into your microphone',
+    clearRecordingBtn: 'Clear',
+    wordMatchHeading: 'Word-by-Word Match',
+    manualSpokenPlaceholder: 'Optionally type what you spoke to check word accuracy...',
+  },
+  writing: {
+    title: 'Writing Studio: Sentences & Essays',
+    subtitle: 'Practice building sentences and essays across A1–C2 with grammar correction and scoring.',
+    modeSentence: 'Sentence Writing',
+    modeEssay: 'Essay / Paragraph',
+    targetWordsLabel: 'Target words',
+    wordCountLabel: 'Word count',
+    minWordsLabel: 'Min',
+    draftPlaceholder: 'Write your English response here...',
+    checkWritingBtn: 'Check & Grade Writing',
+    checking: 'Checking...',
+    sampleToggle: 'Show / hide sample answer',
+    correctedHeading: 'Corrected Version',
+    feedbackHeading: 'Grammar & Style Feedback',
+    scoreLabel: 'Writing Score',
+    historyHeading: 'Recent Writing Submissions',
+    emptyHistory: 'No writing submissions graded yet.',
+    clearBtn: 'Clear',
+  },
+  exams: {
+    title: 'CEFR Level Exams (A1–C2)',
+    subtitle: 'Comprehensive multi-skill assessments covering Vocabulary, Grammar, Reading, and Listening.',
+    placementBadge: 'Placement Test',
+    passRuleLabel: 'Pass mark',
+    generateExamBtn: 'Generate New CEFR Exam (Online)',
+    generatingExam: 'Generating exam...',
+    submitExamBtn: 'Submit Exam & Get Level',
+    retakeExamBtn: 'Retake Exam',
+    listenAudioBtn: 'Play Listening Audio',
+    skillLabels: {
+      vocab: 'Vocabulary',
+      grammar: 'Grammar',
+      reading: 'Reading',
+      listening: 'Listening',
+    },
+    passedBadge: 'Passed',
+    retryNeededBadge: 'Retake needed',
+    recommendedLevelLabel: 'Recommended CEFR Level',
+    historyHeading: 'CEFR Exam History',
+    emptyHistory: 'No CEFR exams completed yet.',
+    offlineGenHint: 'Built-in CEFR exams work 100% offline; connect online to generate new papers.',
   },
   games: {
     title: 'Practice Games & Audio Dictation',
@@ -1565,12 +2185,13 @@ const EN: TranslationsShape = {
     nextQuestionEnter: 'Next question → (Enter)',
     seeResultsEnter: 'View results (Enter)',
     listenBtn: 'Listen',
-    wordBuilderTitle: 'Word Recall (No Hints)',
-    wordBuilderSub: 'Pure spelling from memory',
+    wordBuilderTitle: 'Word Recall in Context',
+    wordBuilderSub: 'Sentence gap & translation clue',
     wordBuilderDesc:
-      'Type the English word completely from memory based on its meaning without any letter hints.',
-    wordBuilderPlaceholder: 'Type the English word from memory (Enter = Check)...',
-    wordBuilderNoHintNote: 'No letter hints — recall and spell the word yourself',
+      'Read the English sentence with a blank and its translation below, then type the missing word from memory.',
+    wordBuilderPlaceholder: 'Type the missing English word (Enter = Check)...',
+    wordBuilderNoHintNote: 'Use the sentence translation below to recall the missing English word',
+    recallSentenceLabel: 'Sentence translation:',
     sentenceTranslateTitle: 'Sentence Translation',
     sentenceTranslateSub: 'Translate into English',
     sentenceTranslateDesc:
@@ -1594,6 +2215,14 @@ const EN: TranslationsShape = {
     matchingPairsDesc:
       'Pair English words with their meanings quickly to reinforce recall.',
     matchingInstruction: 'Select an English word on the left, then click its matching meaning on the right.',
+    repeatUntilMasteredLabel: 'Repeat missed until 100%',
+    repeatUntilMasteredHint:
+      'Missed items keep repeating in new rounds until you get 100% of your selected words right',
+    retryPassBadge: 'Retry round',
+    repeatMissedEnter: 'Repeat missed → (Enter)',
+    mastered100Badge: '100% mastered',
+    firstTryScoreLabel: 'First-try accuracy',
+    passLabel: 'Round',
     dictationModeWords: 'Word Dictation',
     dictationModePassages: 'Sentence / Passage Dictation',
     dictationSpeedLabel: 'Playback speed:',
@@ -1725,6 +2354,32 @@ const EN: TranslationsShape = {
     passedLabel: 'Passed',
     retakeLabel: 'Retake',
     notTakenLabel: 'Not taken',
+    skillsOverviewTitle: 'All 8 Skills & Daily Tasks Overview',
+    skillsOverviewSub: 'Unified performance breakdown across Vocabulary, Grammar, Listening, Speaking, Reading, Writing, Games, Exams & Tasks',
+    mistakeJournalTitle: 'Mistake Journal & Error Log',
+    mistakeJournalSub: 'Every incorrect answer across all sections is logged here for targeted review',
+    mistakeFilterAll: 'All sections',
+    mistakeEmpty: 'No mistakes logged yet — complete exercises or tests to track patterns.',
+    clearAllMistakesBtn: 'Clear journal',
+    yourAnswerLabel: 'Your answer',
+    expectedAnswerLabel: 'Expected',
+    coachTitle: 'Personalized Study Coach (Based on Mistakes)',
+    coachSub: 'Instant offline diagnosis plus Gemini / Ollama Gemma tailored recommendations',
+    askAiCoachBtn: 'Get AI Advice (Gemini / Gemma)',
+    askingAiCoach: 'Analyzing mistakes...',
+    coachAiBadge: 'AI Coach',
+    coachOfflineBadge: 'Offline Diagnosis',
+    coachRecsTitle: 'Recommended next steps',
+    coachPatternsTitle: 'Top recurring error patterns',
+    skillVocab: 'Vocabulary',
+    skillGrammar: 'Grammar',
+    skillListening: 'Listening',
+    skillSpeaking: 'Speaking',
+    skillReading: 'Reading',
+    skillWriting: 'Writing',
+    skillGames: 'Games & Dictation',
+    skillExams: 'CEFR Exams',
+    skillTasks: 'Daily Tasks',
   },
   sync: {
     title: 'Online ↔ Offline JSON Sync',
@@ -1776,6 +2431,30 @@ const EN: TranslationsShape = {
     method2Step1: 'On an online computer, run npm install and npm run build.',
     method2Step2: 'Copy the project folder (dist/ + node_modules/) via USB to the offline computer (Node.js required).',
     method2Step3: 'Run npm start, open http://localhost:3000 in your browser, and install as an app.',
+    oneClickHeroTitle: '1-Click Full Offline Bundle (.json)',
+    oneClickHeroSub: 'Prepares missing TK/RU/EN translations, fetches missing word photos, and bundles all words, texts, exams, stats & mistakes into one file.',
+    oneClickDownloadBtn: 'Download Everything for Offline (.json)',
+    oneClickPreparing: 'Preparing translations & images...',
+    oneClickImagesProgress: 'Fetching word photos...',
+    includeImagesToggle: 'Auto-fetch missing word photos before export',
+    importModeLabel: 'Import mode:',
+    importModeMerge: 'Smart Merge (Add)',
+    importModeMirror: 'Exact Mirror (1:1 clone online PC)',
+    importModeMergeHint: 'Keeps existing local data and merges new items without duplicates.',
+    importModeMirrorHint: 'Replaces offline data to match the imported bundle 1:1 (language, images, word statuses, stats).',
+    ollamaCardTitle: 'Offline AI Model (Ollama / Gemma)',
+    ollamaCardSub: 'Connect your local Ollama server (e.g. gemma3:4b) so AI generation & grading work completely offline.',
+    ollamaEnableLabel: 'Enable Ollama Offline AI',
+    ollamaUrlLabel: 'Ollama Base URL',
+    ollamaModelLabel: 'Model name (e.g. gemma3:4b, gemma2:9b)',
+    ollamaTestBtn: 'Test & Load Models',
+    ollamaTesting: 'Checking...',
+    ollamaProviderLabel: 'AI Provider Mode:',
+    ollamaModeAuto: 'Auto (Online: Gemini · Offline: Ollama)',
+    ollamaModeOllama: 'Always Ollama (Gemma)',
+    ollamaModeGemini: 'Always Gemini (Online)',
+    ollamaCorsNote: 'Tip: set OLLAMA_ORIGINS=* when starting Ollama if connecting directly from an offline browser.',
+    missingImagesCountLabel: 'Words missing photos:',
   },
   grammar: {
     title: 'Grammar & Level Assessment',

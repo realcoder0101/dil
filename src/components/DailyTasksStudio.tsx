@@ -23,9 +23,11 @@ import {
   AppLanguage,
   DailyTasksState,
   GrammarQuestion,
+  MistakeRecord,
   TopicStatRecord,
   VocabWord,
 } from '../types';
+import { apiPostJson } from '../utils/aiFetch';
 import { speakEnglish } from '../utils/speech';
 import { normalizeAnswerForOfflineMatch } from '../utils/storage';
 
@@ -38,6 +40,7 @@ interface DailyTasksStudioProps {
   dailyTasks: DailyTasksState;
   topicStats: Record<string, TopicStatRecord>;
   isOnline: boolean;
+  canUseAi?: boolean;
   onCompleteStage: (
     stage: DailyTaskStage,
     correctCount: number,
@@ -51,6 +54,7 @@ interface DailyTasksStudioProps {
     correct: number,
     total: number
   ) => void;
+  onRecordMistakes?: (mistakes: MistakeRecord[]) => void;
 }
 
 interface StageEvaluationItem {
@@ -71,8 +75,10 @@ export const DailyTasksStudio: React.FC<DailyTasksStudioProps> = ({
   dailyTasks,
   topicStats,
   isOnline,
+  canUseAi,
   onCompleteStage,
   onRecordTopicStat,
+  onRecordMistakes,
 }) => {
   const t = getT(lang);
   const effectivePromptLang: 'tk' | 'ru' = gamePromptLang ?? (lang === 'ru' ? 'ru' : 'tk');
@@ -145,23 +151,18 @@ export const DailyTasksStudio: React.FC<DailyTasksStudioProps> = ({
   };
 
   const handleGenerateAiDailyTask = async () => {
-    if (!isOnline) return;
     setIsGeneratingBonus(true);
     setGenError(null);
     try {
       const weakTopicNames = weakTopics.slice(0, 2).map((w) => w.topicName).join('; ');
-      const res = await fetch('/api/game/generate-grammar', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          words: words.slice(0, 12).map((w) => ({
-            word: w.word,
-            tk: w.turkmenTranslation,
-          })),
-          count: 5,
-          unitTopic: weakTopicNames || 'Essential Grammar & Vocabulary Review',
-          uiLang: lang,
-        }),
+      const res = await apiPostJson('/api/game/generate-grammar', {
+        words: words.slice(0, 12).map((w) => ({
+          word: w.word,
+          tk: w.turkmenTranslation,
+        })),
+        count: 5,
+        unitTopic: weakTopicNames || 'Essential Grammar & Vocabulary Review',
+        uiLang: lang,
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Error');
@@ -229,6 +230,23 @@ export const DailyTasksStudio: React.FC<DailyTasksStudioProps> = ({
       );
     } else {
       onCompleteStage(stage, correctCount, totalCount, stages.length);
+    }
+
+    if (onRecordMistakes) {
+      const now = Date.now();
+      const wrongItems: MistakeRecord[] = evaluatedItems
+        .filter((it) => !it.isCorrect)
+        .map((it, idx) => ({
+          id: `m-task-${now}-${idx}-${it.questionId}`,
+          skill: 'tasks',
+          topic: stage.topicName,
+          itemPrompt: it.prompt,
+          userAnswer: it.userAnswer,
+          expectedAnswer: it.expectedAnswer,
+          explanation: it.explanation,
+          timestamp: now,
+        }));
+      if (wrongItems.length > 0) onRecordMistakes(wrongItems);
     }
   };
 
@@ -519,23 +537,21 @@ export const DailyTasksStudio: React.FC<DailyTasksStudioProps> = ({
             </div>
           )}
 
-          {isOnline && (
-            <button
-              type="button"
-              disabled={isGeneratingBonus}
-              onClick={() => void handleGenerateAiDailyTask()}
-              className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300 cursor-pointer whitespace-nowrap"
-            >
-              {isGeneratingBonus ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Sparkles className="h-3.5 w-3.5" />
-              )}
-              <span>
-                {isGeneratingBonus ? t.tasks.generatingDaily : t.tasks.generateDailyBtn}
-              </span>
-            </button>
-          )}
+          <button
+            type="button"
+            disabled={isGeneratingBonus}
+            onClick={() => void handleGenerateAiDailyTask()}
+            className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300 cursor-pointer whitespace-nowrap"
+          >
+            {isGeneratingBonus ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" />
+            )}
+            <span>
+              {isGeneratingBonus ? t.tasks.generatingDaily : t.tasks.generateDailyBtn}
+            </span>
+          </button>
         </div>
       </div>
 

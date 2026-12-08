@@ -21,30 +21,35 @@ export const Header: React.FC<HeaderProps> = ({
   const t = getT(lang);
 
   const navItems: { id: TabId; label: string }[] = [
+    { id: 'home', label: t.nav.home },
     { id: 'vocabulary', label: t.nav.vocabulary },
-    { id: 'reader', label: t.nav.reader },
     { id: 'grammar', label: t.nav.grammar },
+    { id: 'listening', label: t.nav.listening },
+    { id: 'speaking', label: t.nav.speaking },
+    { id: 'reader', label: t.nav.reader },
+    { id: 'writing', label: t.nav.writing },
     { id: 'games', label: t.nav.games },
+    { id: 'exams', label: t.nav.exams },
     { id: 'tasks', label: t.nav.tasks },
     { id: 'stats', label: t.nav.stats },
   ];
 
   return (
     <header className="sticky top-0 z-30 border-b border-slate-200 bg-[#F7F8FA]/95 backdrop-blur-sm dark:border-slate-800/90 dark:bg-[#0B0F17]/95">
-      <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-3 py-2.5 sm:gap-6 sm:px-6 sm:py-3.5">
+      <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-3 py-2.5 sm:gap-5 sm:px-6 sm:py-3">
         {/* Zone 1: Single-element wordmark */}
         <button
           type="button"
-          onClick={() => onSelectTab('vocabulary')}
+          onClick={() => onSelectTab('home')}
           className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-slate-50 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded-md"
         >
           Dilçi
         </button>
 
-        {/* Zone 2: Clean single-line navigation links (6 items) */}
+        {/* Zone 2: Scrollable single-line navigation links */}
         <nav
           aria-label={t.nav.mainNavAria}
-          className="hidden md:flex items-center gap-5 lg:gap-6 text-sm font-medium"
+          className="hidden md:flex items-center gap-3.5 lg:gap-4 text-[13px] font-medium overflow-x-auto no-scrollbar max-w-full"
         >
           {navItems.map((item) => {
             const active = activeTab === item.id;
@@ -53,19 +58,13 @@ export const Header: React.FC<HeaderProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => onSelectTab(item.id)}
-                className={`relative py-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded-sm ${
+                className={`relative py-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded-sm border-b-2 ${
                   active
-                    ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                    ? 'border-emerald-600 text-emerald-600 dark:border-emerald-400 dark:text-emerald-400 font-semibold'
+                    : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >
                 {item.label}
-                {active && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute inset-x-0 -bottom-[15px] h-0.5 bg-emerald-600 dark:bg-emerald-400"
-                  />
-                )}
               </button>
             );
           })}

@@ -1,8 +1,13 @@
-import { AnalyzedText, VocabWord, WordGlossaryEntry } from '../types';
+import { AnalyzedText, AppLanguage, VocabWord, WordGlossaryEntry } from '../types';
+import { apiPostJson } from './aiFetch';
 import {
   enrichTextOfflineTranslations,
   enrichWordOfflineTranslations,
 } from './storage';
+import {
+  compressImageDataUrlToCompactJpeg,
+  sanitizeSvgToDataUrl,
+} from './wordIllustrations';
 
 export function wordNeedsMultilang(w: VocabWord): boolean {
   if (!w.turkmenTranslation?.trim()) return true;
@@ -83,20 +88,16 @@ export async function localizeWordsListOnline(
     }
 
     try {
-      const res = await fetch('/api/words/localize-batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          words: batch.map((w) => ({
-            id: w.id,
-            word: w.word,
-            partOfSpeech: w.partOfSpeech,
-            turkmenTranslation: w.turkmenTranslation,
-            russianTranslation: w.russianTranslation,
-            englishDefinition: w.englishDefinition,
-            examples: w.examples.slice(0, 2),
-          })),
-        }),
+      const res = await apiPostJson('/api/words/localize-batch', {
+        words: batch.map((w) => ({
+          id: w.id,
+          word: w.word,
+          partOfSpeech: w.partOfSpeech,
+          turkmenTranslation: w.turkmenTranslation,
+          russianTranslation: w.russianTranslation,
+          englishDefinition: w.englishDefinition,
+          examples: w.examples.slice(0, 2),
+        })),
       });
       if (!res.ok) continue;
       const data = await res.json();
@@ -189,9 +190,9 @@ export async function localizeSingleTextOnline(
   ) || !nextFullTk?.trim() || !nextFullRu?.trim() || !nextFullEn?.trim();
 
   if (sentencesNeeding) {
-    for (let i = 0; i < Math.max(1, nextSentences.length); i += 80) {
+    for (let i = 0; i < Math.max(1, nextSentences.length); i += 25) {
       const idxs: number[] = [];
-      for (let j = i; j < Math.min(nextSentences.length, i + 80); j++) {
+      for (let j = i; j < Math.min(nextSentences.length, i + 25); j++) {
         idxs.push(j);
       }
       sentenceChunks.push(idxs);
@@ -199,8 +200,8 @@ export async function localizeSingleTextOnline(
   }
 
   const glossaryChunks: typeof missingGlossaryEntries[] = [];
-  for (let i = 0; i < missingGlossaryEntries.length; i += 120) {
-    glossaryChunks.push(missingGlossaryEntries.slice(i, i + 120));
+  for (let i = 0; i < missingGlossaryEntries.length; i += 45) {
+    glossaryChunks.push(missingGlossaryEntries.slice(i, i + 45));
   }
 
   const totalPasses = Math.max(sentenceChunks.length, glossaryChunks.length);
@@ -208,24 +209,14 @@ export async function localizeSingleTextOnline(
     const sIdxs = sentenceChunks[p] || [];
     const gChunk = glossaryChunks[p] || [];
     try {
-      const res = await fetch('/api/text/localize', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sentencesEn: sIdxs.map((idx) => nextSentences[idx]?.en || ''),
-          glossaryItems: gChunk,
-        }),
+      const res = await apiPostJson('/api/text/localize', {
+        sentencesEn: sIdxs.map((idx) => nextSentences[idx]?.en || ''),
+        glossaryItems: gChunk,
       });
       if (!res.ok) continue;
       const data = await res.json();
 
       if (p === 0) {
-        if (!nextFullTk?.trim() && data?.fullTranslation) {
-          nextFullTk = String(data.fullTranslation);
-        }
-        if (!nextFullRu?.trim() && data?.fullTranslationRu) {
-          nextFullRu = String(data.fullTranslationRu);
-        }
         if (!nextFullEn?.trim() && data?.fullTranslationEn) {
           nextFullEn = String(data.fullTranslationEn);
         }
@@ -275,6 +266,15 @@ export async function localizeSingleTextOnline(
     }
   }
 
+  const joinedTk = nextSentences.map((s) => s.tk?.trim()).filter(Boolean).join(' ');
+  const joinedRu = nextSentences.map((s) => s.ru?.trim()).filter(Boolean).join(' ');
+  if (joinedTk && (!nextFullTk?.trim() || nextFullTk.trim().length < joinedTk.length * 0.55)) {
+    nextFullTk = joinedTk;
+  }
+  if (joinedRu && (!nextFullRu?.trim() || nextFullRu.trim().length < joinedRu.length * 0.55)) {
+    nextFullRu = joinedRu;
+  }
+
   return {
     ...enriched,
     fullTranslation: nextFullTk || enriched.fullTranslation,
@@ -304,3 +304,110 @@ export async function localizeTextsListOnline(
 
   return { texts: result, updatedCount };
 }
+
+export async function fetchWordImageDataUrlOnline(
+  wordObj: Pick<VocabWord, 'word' | 'partOfSpeech' | 'level' | 'turkmenTranslation' | 'russianTranslation' | 'englishDefinition'>,
+  meaningLang: AppLanguage = 'tk',
+  preferSvg = false
+): Promise<{ imageUrl: string | null; source?: string; error?: string }> {
+  const meaning =
+    meaningLang === 'ru'
+      ? wordObj.russianTranslation || wordObj.turkmenTranslation
+      : meaningLang === 'en'
+      ? wordObj.englishDefinition || wordObj.turkmenTranslation
+      : wordObj.turkmenTranslation;
+  try {
+    const res = await apiPostJson('/api/word/illustrate', {
+      word: wordObj.word,
+      meaning,
+      partOfSpeech: wordObj.partOfSpeech,
+      level: wordObj.level,
+      preferSvg,
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      return { imageUrl: null, error: data?.error || `HTTP ${res.status}` };
+    }
+    if (typeof data?.imageDataUrl === 'string' && data.imageDataUrl.startsWith('data:image/')) {
+      const compact = await compressImageDataUrlToCompactJpeg(data.imageDataUrl, 240, 0.6);
+      return { imageUrl: compact, source: String(data.source || 'wikimedia') };
+    }
+    if (typeof data?.svg === 'string') {
+      const svgUrl = sanitizeSvgToDataUrl(data.svg);
+      if (svgUrl) return { imageUrl: svgUrl, source: 'ai-svg' };
+    }
+    return { imageUrl: null, error: 'Invalid image payload' };
+  } catch (err) {
+    return {
+      imageUrl: null,
+      error: err instanceof Error ? err.message : 'Failed to fetch image',
+    };
+  }
+}
+
+export async function fetchImagesForMissingWordsOnline(
+  words: VocabWord[],
+  meaningLang: AppLanguage = 'tk',
+  onProgress?: (done: number, total: number) => void
+): Promise<{ words: VocabWord[]; updatedCount: number }> {
+  const missing = words.filter((w) => !w.imageUrl);
+  if (missing.length === 0) {
+    return { words, updatedCount: 0 };
+  }
+
+  const patchById = new Map<string, string>();
+  const chunkSize = 10;
+  for (let i = 0; i < missing.length; i += chunkSize) {
+    const batch = missing.slice(i, i + chunkSize);
+    try {
+      const res = await apiPostJson('/api/words/illustrate-batch', {
+        words: batch.map((w) => ({
+          id: w.id,
+          word: w.word,
+          level: w.level,
+          meaning:
+            meaningLang === 'ru'
+              ? w.russianTranslation || w.turkmenTranslation
+              : meaningLang === 'en'
+              ? w.englishDefinition || w.turkmenTranslation
+              : w.turkmenTranslation,
+        })),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const items = Array.isArray(data?.items) ? data.items : [];
+        for (const item of items) {
+          if (!item?.id) continue;
+          if (typeof item.imageDataUrl === 'string' && item.imageDataUrl.startsWith('data:image/')) {
+            const compact = await compressImageDataUrlToCompactJpeg(item.imageDataUrl, 200, 0.56);
+            patchById.set(String(item.id), compact);
+          } else if (typeof item.svg === 'string') {
+            const svgUrl = sanitizeSvgToDataUrl(item.svg);
+            if (svgUrl) patchById.set(String(item.id), svgUrl);
+          }
+        }
+      }
+    } catch {
+      // ignore chunk error and continue
+    }
+    if (onProgress) {
+      onProgress(Math.min(missing.length, i + batch.length), missing.length);
+    }
+  }
+
+  if (patchById.size === 0) {
+    return { words, updatedCount: 0 };
+  }
+
+  let updatedCount = 0;
+  const nextWords = words.map((w) => {
+    const img = patchById.get(w.id);
+    if (!img) return w;
+    updatedCount++;
+    return { ...w, imageUrl: img, updatedAt: Date.now() };
+  });
+
+  return { words: nextWords, updatedCount };
+}
+
+

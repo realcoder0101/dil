@@ -35,7 +35,6 @@ export interface LevelExamSpec {
   questions: GrammarQuizItem[];
 }
 
-// Structured curriculum based on Raymond Murphy's "Essential Grammar in Use (4th Edition, Units 1–115)"
 export const GRAMMAR_UNITS: GrammarUnitModule[] = [
   {
     id: 'u-1-2',
@@ -1810,3 +1809,5 @@ export const CEFR_LEVEL_EXAMS: LevelExamSpec[] = [
     ],
   },
 ];
+
+export const GRAMMAR_CURRICULUM = GRAMMAR_UNITS;
